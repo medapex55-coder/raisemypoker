@@ -14,6 +14,11 @@ export function addNodes(nodes, meta) {
   for (const n of nodes) solved.set(n.key, { ...n, meta });
   for (const f of listeners) f();
 }
+// A new solve from this key (e.g. with node-locks) replaces the old solution below it.
+export function dropUnder(prefix) {
+  for (const k of [...solved.keys()]) if (k === prefix || k.startsWith(prefix + '|')) solved.delete(k);
+  for (const f of listeners) f();
+}
 // res: a solver result with every node ({ nodes, exploitability, iterations, ms }).
 export const addSolution = (res, street) => addNodes(res.nodes, { street, exploitability: res.exploitability, iterations: res.iterations, ms: res.ms });
 

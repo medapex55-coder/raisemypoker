@@ -76,6 +76,19 @@ main { flex: 1; padding: var(--s4); max-width: 1600px; width: 100%; margin: 0 au
 .spinner { width: 22px; height: 22px; border: 3px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 .spinner.sm { display: inline-block; width: 12px; height: 12px; border-width: 2px; vertical-align: -2px; }
 .solver-panel.solved { border-color: var(--accent); }
+.lock-editor { display: grid; gap: var(--s2); margin-top: var(--s3); padding-top: var(--s3); border-top: 1px solid var(--border); }
+.lock-editor p { margin: 0; }
+.lock-rows { display: grid; gap: var(--s1); }
+.lock-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) minmax(60px, 1.2fr) 3.2em auto; align-items: center; gap: var(--s2); font-size: var(--fs-sm); }
+.lock-row .swatch { width: 10px; height: 10px; border-radius: 2px; }
+.lock-row .lock-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lock-row input[type=range] { width: 100%; accent-color: var(--accent); }
+.lock-row output { text-align: right; }
+.lock-buttons { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.lock-list { display: grid; gap: var(--s2); }
+.lock-list ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s1); }
+.lock-list li { display: flex; justify-content: space-between; align-items: center; gap: var(--s2); }
+.lock-list li .mono { overflow-wrap: anywhere; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .empty-state { text-align: center; padding: var(--s7) var(--s4); }
 

@@ -85,6 +85,8 @@ function union(a, b) {
 // opts.stopAtChance: chance nodes keep no children (the parallel solver's
 // coordinator: workers own the cards). opts.cards: build only these cards.
 // opts.flop: a flop subgame, its turns played in the simplified way of absTurn.
+// opts.locks: node-locking, { stateKey: { actions: [actionKey], freqs: [per action, 1326 values] } }:
+// the acting player plays exactly that strategy there and the rest of the tree adapts.
 export function setup(root, ranges, opts = {}) {
   if (root.street < (opts.flop ? 1 : 2) || root.needBoard || root.toAct < 0) throw new Error('flop, turn or river subgame only');
   if (alive(root).length !== 2) throw new Error('heads-up only');
@@ -102,7 +104,19 @@ export function setup(root, ranges, opts = {}) {
 export function buildTree(st, ctx, ix) {
   const node = buildNode(st, ctx, ix);
   node.key = stateKey(st);
+  const L = ctx.locks?.[node.key];
+  if (L && node.kind === 'act' && L.actions.join() === node.actions.map(actionKey).join()) node.lock = lockArray(L.freqs);
   return node;
+}
+// A lock's frequencies as one array (action k of combo i at k * N + i), each combo summing to 1.
+function lockArray(freqs) {
+  const n = freqs.length, a = new Float32Array(n * N);
+  for (let i = 0; i < N; i++) {
+    let s = 0;
+    for (let k = 0; k < n; k++) s += Math.max(0, freqs[k][i] || 0);
+    for (let k = 0; k < n; k++) a[k * N + i] = s > 0 ? Math.max(0, freqs[k][i] || 0) / s : 1 / n;
+  }
+  return a;
 }
 function buildNode(st, ctx, ix) {
   const { players, inv0, stats } = ctx;
@@ -260,6 +274,7 @@ export function makeKernel(ctx) {
 
   // Current strategy of the acting player from positive regrets (uniform when none).
   function current(node, sig) {
+    if (node.lock) return locked(node, sig);
     const n = node.actions.length, R = node.regret, ix = node.ix[node.p];
     for (let j = 0; j < ix.length; j++) {
       const i = ix[j];
@@ -271,6 +286,7 @@ export function makeKernel(ctx) {
   }
   // Average strategy of the acting player (over all iterations, weighted).
   function average(node, sig) {
+    if (node.lock) return locked(node, sig);
     const n = node.actions.length, S = node.sum, ix = node.ix[node.p];
     for (let j = 0; j < ix.length; j++) {
       const i = ix[j];
@@ -278,6 +294,13 @@ export function makeKernel(ctx) {
       for (let k = 0; k < n; k++) s += S[k * N + i];
       for (let k = 0; k < n; k++) sig[k * N + i] = s > 0 ? S[k * N + i] / s : 1 / n;
     }
+    return sig;
+  }
+
+  // A locked node: its fixed strategy, now and on average.
+  function locked(node, sig) {
+    const n = node.actions.length, L = node.lock, ix = node.ix[node.p];
+    for (let j = 0; j < ix.length; j++) { const i = ix[j]; for (let k = 0; k < n; k++) sig[k * N + i] = L[k * N + i]; }
     return sig;
   }
 
@@ -317,6 +340,7 @@ export function makeKernel(ctx) {
         let v = 0;
         for (let k = 0; k < n; k++) v += sig[k * N + i] * P.vals[k][i];
         out[i] = v;
+        if (node.lock) continue; // a locked node learns nothing
         for (let k = 0; k < n; k++) {
           const q = k * N + i, x = R[q];
           R[q] = (x > 0 ? x * pos : x * neg) + P.vals[k][i] - v;
@@ -335,7 +359,8 @@ export function makeKernel(ctx) {
     return out;
   }
 
-  // Values with the average strategies; best: p plays a best response instead.
+  // Values with the average strategies; best: p plays a best response instead
+  // (except at locked nodes, where p can only play the lock).
   function evaluate(node, p, opp, best, d) {
     if (node.kind === 'chance') return chance(node, p, d, opp, opp, (kid, dd, _o, o2) => evaluate(kid, p, o2, best, dd));
     const P = pool(d), out = P.out;
@@ -346,10 +371,11 @@ export function makeKernel(ctx) {
         const v = evaluate(node.children[k], p, opp, best, d + 1), vk = P.vals[k];
         for (let j = 0; j < mine.length; j++) { const i = mine[j]; vk[i] = v[i]; }
       }
+      const br = best && !node.lock;
       for (let j = 0; j < mine.length; j++) {
         const i = mine[j];
-        let v = best ? -Infinity : 0;
-        for (let k = 0; k < n; k++) v = best ? Math.max(v, P.vals[k][i]) : v + sig[k * N + i] * P.vals[k][i];
+        let v = br ? -Infinity : 0;
+        for (let k = 0; k < n; k++) v = br ? Math.max(v, P.vals[k][i]) : v + sig[k * N + i] * P.vals[k][i];
         out[i] = v;
       }
     } else {
@@ -444,7 +470,8 @@ export function createSolver(root, ranges, opts = {}) {
     },
     get iterations() { return t; },
     // Exploitability of the average strategies, in % of the pot at the start:
-    // how much a perfect opponent would win on average against them.
+    // how much a perfect opponent would win on average against them (with
+    // locks: a best response that still plays the locked nodes as locked).
     exploitability() {
       const br0 = rangeValue(0, K.evaluate(tree, 0, reach0[1], true, 0));
       const br1 = rangeValue(1, K.evaluate(tree, 1, reach0[0], true, 0));
@@ -497,8 +524,8 @@ export async function solveWith(s, { target = 0.3, maxIters = 1000, every = 25, 
 }
 
 // The same, synchronous, with the single-thread solver (tests, small trees).
-export function solve(root, ranges, { target = 0.3, maxIters = 1000, every = 25, timeLimit = Infinity, checkEvery = 0, keep = false, onProgress } = {}) {
-  const s = createSolver(root, ranges);
+export function solve(root, ranges, { target = 0.3, maxIters = 1000, every = 25, timeLimit = Infinity, checkEvery = 0, keep = false, onProgress, locks } = {}) {
+  const s = createSolver(root, ranges, { locks });
   const t0 = Date.now();
   let expl = Infinity, last = t0;
   while (s.iterations < maxIters) {

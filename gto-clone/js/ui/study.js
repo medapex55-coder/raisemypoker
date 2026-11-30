@@ -147,7 +147,7 @@ function render() {
   const node = analyze(st);
   mount(root, head, h('div.study-main',
     h('section.study-left', { 'aria-label': 'Vue stratégie' }, toolbar(node), mainView(node)),
-    h('aside.study-side', infoBox(node), solverPanel(node, render), icmPanel(), pushFoldPanel(node), chartPanel(node), bbChartPanel(node), modelNote(node), actionsTable(node), handDetail(node), categoryFilters(node))));
+    h('aside.study-side', infoBox(node), solverPanel(node, render, ui.selected), icmPanel(), pushFoldPanel(node), chartPanel(node), bbChartPanel(node), modelNote(node), actionsTable(node), handDetail(node), categoryFilters(node))));
 }
 const stateKeyNow = () => ui.history.length;
 

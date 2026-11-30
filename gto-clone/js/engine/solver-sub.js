@@ -1,7 +1,7 @@
 // A river worker of the parallel solver: it owns some river cards of every
 // chance node of a turn tree and runs CFR on those rivers when the
 // coordinator (solver-parallel.js) sends the reaches at each chance node.
-// In:  init { root, ranges, cards }            build the rivers
+// In:  init { root, ranges, cards, flop, locks } build the rivers
 //      cfr  { p, t, reach: [[own, opp], ...] } one pass, per chance node
 //      eval { p, best, reach: [opp, ...] }      values with the average strategies
 //      path { index, card, key, reach: [r0, r1] } solved nodes down to key
@@ -14,7 +14,7 @@ self.onmessage = (e) => {
   const m = e.data;
   try {
     if (m.type === 'init') {
-      const { ctx, ix0 } = setup(m.root, m.ranges, { cards: new Set(m.cards), flop: m.flop });
+      const { ctx, ix0 } = setup(m.root, m.ranges, { cards: new Set(m.cards), flop: m.flop, locks: m.locks });
       // The coordinator's chance nodes, in the same order (same tree, same build).
       const top = setup(m.root, m.ranges, { stopAtChance: true, flop: m.flop });
       buildTree(m.root, top.ctx, top.ix0);
