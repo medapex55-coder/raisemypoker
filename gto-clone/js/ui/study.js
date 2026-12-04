@@ -24,7 +24,8 @@ import { pendingAt } from '../engine/solutions.js';
 import { scenarioReport } from '../engine/icm.js';
 
 const ui = {
-  cfg: DEFAULT_CFG,
+  // Multiway: after a call or a 3-bet, every seat still in the hand gets to act.
+  cfg: { ...DEFAULT_CFG, multiway: true },
   // Your own ICM table: stacks (you first) and prizes. When set, its bubble
   // factor replaces the stage's typical one.
   icm: { custom: false, stacks: [25, 30, 18, 40, 22, 15], payouts: [32, 22, 16, 12, 10, 8] },
@@ -50,6 +51,7 @@ export function renderStudy(el) {
       open: OPEN_SIZES.includes(open) ? open : ui.cfg.open,
       ko: q('f') === 'ko',
       stage: STAGES.includes(stage) ? stage : DEFAULT_CFG.stage,
+      multiway: true,
     };
   }
   if (q('pp')) {
@@ -115,7 +117,13 @@ function decodeLine(str) {
       if (cards.length !== st.needBoard || cards.some((c) => c < 0 || st.board.includes(c))) break;
       st = dealBoard(st, cards);
     } else {
-      const act = legalActions(st).find((a) => +tok[0] === st.toAct && actionKey(a) === tok.slice(1));
+      // Links made heads-up (older Study links, hands from Leakfinder) skip the seats
+      // that folded preflop: fold them here until it's the link's player to act.
+      const seat = +tok[0];
+      while (st.street === 0 && st.toAct >= 0 && st.toAct !== seat && !st.folded[seat] && legalActions(st).some((a) => a.type === 'fold')) {
+        st = applyAction(st, { type: 'fold' });
+      }
+      const act = legalActions(st).find((a) => seat === st.toAct && actionKey(a) === tok.slice(1));
       if (!act) break;
       st = applyAction(st, act);
     }

@@ -824,6 +824,20 @@ await test('U29', 'multiway: an open and two cold-calls see a 3-way flop with a 
   assert(node.actions.length >= 2 && avg > 0.2 && avg < 0.5, `3-way equity ${avg.toFixed(3)}`);
   assert(!isIP(st, st.toAct), 'first to act is out of position');
 });
+await test('U29b', 'multiway: after an open and a 3-bet the blinds still act; heads-up spots keep their key', () => {
+  const cfg = { stack: 50, open: '2.5', multiway: true };
+  let st = initialState(cfg);
+  st = act(act(act(st, 'raise'), 'fold'), 'fold'); // LJ opens, HJ and CO fold
+  st = act(st, 'raise'); // BTN 3-bets
+  assert(st.toAct === 4, `SB to act after the 3-bet (got ${POS[st.toAct]})`);
+  st = act(st, 'fold');
+  assert(st.toAct === 5, 'then the BB');
+  assert(stateKey(st).includes('/mw'), 'a pot the heads-up engine would have closed is marked multiway');
+  // BTN open, SB folds, BB calls: nobody else was in, same node as heads-up.
+  let a = foldTo(initialState(cfg), 3), b = foldTo(initialState({ stack: 50, open: '2.5' }), 3);
+  for (const t of ['raise', 'fold', 'call']) { a = act(a, t); b = act(b, t); }
+  assert(stateKey(a) === stateKey(b), 'BTN vs BB: same key with and without multiway');
+});
 await test('U30', 'levels and the daily streak', () => {
   assert(levelOf(0).n === 1 && levelOf(250).n === 3 && levelOf(7500).name === 'Légende', 'levels');
   assert(levelOf(10600).n === 11 && levelOf(10600).name === 'Légende 2', 'after the last level');

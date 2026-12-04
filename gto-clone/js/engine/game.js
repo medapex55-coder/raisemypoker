@@ -239,9 +239,13 @@ export function applyAction(st0, act) {
   // Several players may limp. After a raise, the pot goes heads-up once someone
   // calls or re-raises (the raiser and that player stay in), unless the spot
   // allows multiway pots (cfg.multiway): then everyone may still call.
-  if (st.street === 0 && !st.locked && !st.cfg.multiway && wasOpen && act.type !== 'fold') {
-    POS.forEach((_, i) => { if (i !== p && i !== prevAggr) st.folded[i] = true; });
-    st.locked = true;
+  if (st.street === 0 && !st.locked && wasOpen && act.type !== 'fold') {
+    const others = POS.map((_, i) => i).filter((i) => i !== p && i !== prevAggr && !st.folded[i]);
+    // Multiway, those players stay in: mark the state, it differs from the heads-up one.
+    if (st.cfg.multiway) { if (others.length) st.mw = true; } else {
+      others.forEach((i) => { st.folded[i] = true; });
+      st.locked = true;
+    }
   }
   const live = alive(st);
   if (live.length === 1) { st.terminal = 'fold'; st.winner = live[0]; st.toAct = -1; return st; }
@@ -296,7 +300,7 @@ export function stateKey(st) {
   const cov = st.cfg.big != null ? '/big' + st.cfg.big : st.cfg.short != null ? '/short' + st.cfg.short : '';
   // Each seat's stack (the charts are read at the lowest one still in the hand).
   const ss = st.cfg.seatStacks ? '/s' + st.cfg.seatStacks.map((x) => Math.round(x || 0)).join(',') : '';
-  return `${st.cfg.stack}bb/${st.cfg.open}${fmt}${anteOf(st.cfg) !== 1 ? '/ante' + anteOf(st.cfg) : ''}${st.cfg.multiway ? '/mw' : ''}${pl}${cov}${ss}#` + st.history.map((h) => h.kind === 'deal' ? '/' + h.cards.map(cardStr).join('') : POS[h.p] + ':' + actionKey(h.act)).join('|');
+  return `${st.cfg.stack}bb/${st.cfg.open}${fmt}${anteOf(st.cfg) !== 1 ? '/ante' + anteOf(st.cfg) : ''}${st.mw ? '/mw' : ''}${pl}${cov}${ss}#` + st.history.map((h) => h.kind === 'deal' ? '/' + h.cards.map(cardStr).join('') : POS[h.p] + ':' + actionKey(h.act)).join('|');
 }
 
 export function actionLabel(st, act, units = 'bb') {

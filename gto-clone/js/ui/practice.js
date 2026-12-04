@@ -665,8 +665,7 @@ function heroAct(k, timedOut = false) {
     street: STREETS[st.street], stack: st.cfg.stack, spot: hand.tour ? null : practiceSpotKey(st), tags: hand.tour && decisionTags(st, P.tour, hand.tour), chosen: labels[k], best: labels[g.bestK], grade: g.grade, score: g.score, evLoss: g.loss, pot: pot(st),
     freqs: node.actions.map((a, j) => ({ label: labels[j], role: actionRole(st, a), f: g.f[j] })), timedOut,
     why: explain(node, i),
-    // Study can't replay multiway raised pots, so those get no link.
-    link: st.cfg.multiway ? null : studyLink(st),
+    link: studyLink(st),
   };
   const s = P.session;
   s.decisionsCount++;
