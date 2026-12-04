@@ -1258,13 +1258,22 @@ await test('F02-E1', 'refresh mid-flow keeps the spot', async () => {
   await waitFor(() => doc().querySelector('[aria-label="Infos du spot"]'));
   assert(doc().querySelector('[aria-label="Ligne d\'action"]').textContent === before, 'same line after reload');
 });
-await test('F03-H1', 'filter: clicking an action row dims other actions; P clears', async () => {
-  const row = doc().querySelector('.action-row');
+await test('F03-H1', 'filter: clicking a hand category dims the others; P clears', async () => {
+  const row = doc().querySelector('.cat-row');
   row.click(); await sleep(100);
-  assert(doc().querySelector('.action-row[aria-pressed="true"]'), 'pressed');
+  assert(doc().querySelector('.cat-row[aria-pressed="true"]'), 'pressed');
   doc().body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', bubbles: true }));
   await sleep(100);
-  assert(!doc().querySelector('.action-row[aria-pressed="true"]'), 'cleared');
+  assert(!doc().querySelector('.cat-row[aria-pressed="true"]'), 'cleared');
+});
+await test('F03-H2', 'decision tree: verdict, reasons and hand groups replace Actions and ICM', async () => {
+  const tree = doc().querySelector('.dtree');
+  assert(tree, 'panel');
+  assert(tree.querySelector('.dt-verdict strong')?.textContent.trim(), 'verdict');
+  assert(tree.querySelectorAll('.dt-why li').length >= 1, 'reasons');
+  assert(tree.querySelectorAll('.dt-groups li').length >= 2, 'hand groups');
+  assert(tree.querySelector('.dt-path')?.textContent.includes('Flop'), 'street path');
+  assert(!doc().querySelector('.icm-panel') && !doc().querySelector('.action-row'), 'old panels gone');
 });
 await test('F04-H1', 'ranges tab shows both players', async () => {
   doc().body.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true }));

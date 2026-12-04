@@ -11,17 +11,17 @@ import {
 const OPEN_LABELS = { limp: 'Limp 1bb', 2: '2bb (SB 3)', 2.5: '2.5bb (SB 3.5)', 4.5: '4.5bb' };
 const STAGE_LABELS = { 100: 'Début (100 %)', 50: '50 % restants', 25: '25 % restants', 10: '10 % restants', semi: 'Demi-finale', ft: 'Table finale', hu: 'Heads-up' };
 import {
-  analyze, isCached, classSummary, overallFreqs, comboFreqs, comboEVs, classAverage, rangeCombos,
+  analyze, isCached, classSummary, comboFreqs, comboEVs, classAverage, rangeCombos,
   chartCode, chartCodeAt, openFreqs, chartBlend, getOpenStyle, setOpenStyle, chartDepthFor, bbChart, bbCode, bbFreqs, pushFoldSpot, chartStack,
 } from '../engine/strategy.js';
 import { getSettings, setSetting } from '../store.js';
 import { TAG_NAMES } from '../data/open-charts.js';
 import { solverPanel } from './solverpanel.js';
+import { decisionTree } from './decisiontree.js';
 import { openChartImport } from './chart-import.js';
 import { getUserCharts, isUserOpen, onUserCharts } from '../data/user-charts.js';
 import { pendingAt } from '../engine/solutions.js';
-import { comboShare } from '../engine/pushfold.js';
-import { scenarioReport, requiredEquity, riskPremium, STAGE_SCENARIOS, stageBubbleFactor, MAX_PLAYERS } from '../engine/icm.js';
+import { scenarioReport } from '../engine/icm.js';
 
 const ui = {
   cfg: DEFAULT_CFG,
@@ -147,7 +147,7 @@ function render() {
   const node = analyze(st);
   mount(root, head, h('div.study-main',
     h('section.study-left', { 'aria-label': 'Vue stratégie' }, toolbar(node), mainView(node)),
-    h('aside.study-side', infoBox(node), solverPanel(node, render, ui.selected), icmPanel(), pushFoldPanel(node), chartPanel(node), bbChartPanel(node), modelNote(node), actionsTable(node), handDetail(node), categoryFilters(node))));
+    h('aside.study-side', infoBox(node), decisionTree(node), solverPanel(node, render, ui.selected), chartPanel(node), bbChartPanel(node), modelNote(node), handDetail(node), categoryFilters(node))));
 }
 const stateKeyNow = () => ui.history.length;
 
@@ -462,61 +462,6 @@ function summaryView(node) {
 }
 
 // ---------- side panels ----------
-const dec = (x, d = 2) => x.toFixed(d).replace('.', ',');
-const pctFr = (x, d = 1) => dec(x * 100, d) + ' %';
-
-// ICM and bubble factor: the stage's typical spot, or your own table.
-function icmPanel() {
-  const stage = ui.cfg.stage || '100';
-  const sc = STAGE_SCENARIOS[stage];
-  const custom = ui.icm.custom;
-  const bf = custom ? ui.cfg.bf : stageBubbleFactor(stage);
-  const narrower = 1 - bf ** -0.8;
-  const setMode = (m) => {
-    ui.icm = { ...ui.icm, custom: m === 'custom' };
-    applyIcm();
-    setHistory(ui.history);
-  };
-  const body = [
-    Segmented('Scénario ICM', [{ value: 'stage', label: 'Typique du stade' }, { value: 'custom', label: 'Ma table' }], custom ? 'custom' : 'stage', setMode),
-    h('div.icm-bf',
-      h('div', h('div.small.muted', 'Bubble factor'), h('div.icm-big.' + (bf >= 1.3 ? 'neg' : bf > 1.05 ? 'warn' : 'pos'), dec(bf))),
-      h('div', h('div.small.muted', 'Équité pour payer un tapis à 50/50'), h('div.icm-big', pctFr(requiredEquity(bf))), h('div.small.muted', `risk premium +${pctFr(riskPremium(bf))}`))),
-    h('p.small', bf > 1.005
-      ? `Perdre un jeton te coûte ${dec(bf)} fois plus que ne te rapporte un jeton gagné. Tes ranges face à une relance ou un tapis sont donc ${Math.round(narrower * 100)} % plus serrées${ui.cfg.ko ? ', puis élargies par les primes (KO)' : ''}.`
-      : `Un jeton perdu coûte autant qu'un jeton gagné : pas d'ajustement ICM${ui.cfg.ko ? ' (les primes KO élargissent quand même tes ranges)' : ''}.`),
-  ];
-  if (!custom) body.push(h('p.small.muted', sc.label));
-  else body.push(...customIcm());
-  return h('section.panel.icm-panel', { 'aria-label': 'ICM et bubble factor' }, h('div.panel-title', 'ICM & bubble factor'), body);
-}
-
-function customIcm() {
-  const { stacks, payouts } = ui.icm;
-  const update = (key) => (e) => {
-    const list = parseList(e.target.value);
-    if (key === 'stacks' && (list.length < 2 || list.length > MAX_PLAYERS || list.some((x) => x <= 0))) { toast(`Entre de 2 à ${MAX_PLAYERS} tapis, tous supérieurs à 0`); return; }
-    if (key === 'payouts' && !list.some((x) => x > 0)) { toast('Entre au moins un prix'); return; }
-    ui.icm = { ...ui.icm, [key]: list };
-    applyIcm();
-    setHistory(ui.history);
-  };
-  const r = scenarioReport(stacks, payouts);
-  const share = (x) => (r.pool ? x / r.pool : 0);
-  return [
-    h('label.field.icm-input', h('span.small.muted', 'Tapis en bb (toi en premier)'),
-      h('input.text', { type: 'text', value: stacks.join(' '), placeholder: '25 30 18 40 22 15', on: { change: update('stacks') } })),
-    h('label.field.icm-input', h('span.small.muted', 'Prix du 1er au dernier payé (€ ou %)'),
-      h('input.text', { type: 'text', value: payouts.join(' '), placeholder: '32 22 16 12 10 8', on: { change: update('payouts') } })),
-    h('table.data.compact.icm-table',
-      h('thead', h('tr', h('th', ''), h('th', 'Tapis'), h('th', 'Jetons'), h('th', 'Équité ICM'), h('th', { title: 'Ton bubble factor si tu joues un tapis contre ce joueur' }, 'BF'))),
-      h('tbody', stacks.map((s, i) => h('tr' + (i === 0 ? '.me' : ''),
-        h('td', i === 0 ? 'Toi' : 'J' + (i + 1)), h('td.mono', dec(s, s % 1 ? 1 : 0)), h('td.mono', pctFr(s / r.chips)),
-        h('td.mono', pctFr(share(r.eq[i]))),
-        h('td.mono', i === 0 ? '–' : dec(r.vs[i - 1].bf)))))),
-    h('p.small.muted', `Bubble factor utilisé : la moyenne contre les ${stacks.length - 1} adversaires. Le « Stack » en haut règle toujours la profondeur du spot étudié.`),
-  ];
-}
 
 function infoBox(node) {
   const st = node.st, p = node.actor;
@@ -531,19 +476,6 @@ function infoBox(node) {
       h('dt', 'Cote du pot'), h('dd', call ? pct(call / (P + call), 1) : '–'),
       h('dt', 'Stack eff.'), h('dd', num(rem) + 'bb'),
       h('dt', 'SPR'), h('dd', num(rem / P, 1))));
-}
-
-function actionsTable(node) {
-  const { freqs, combos } = overallFreqs(node);
-  const rs = roles(node);
-  return h('section.panel', { 'aria-label': 'Actions' },
-    h('div.panel-title', 'Actions'),
-    FreqBar(orderOf(node).map((k) => ({ ...rs[k], freq: freqs[k] })), { height: 14, labels: true }),
-    h('ul.actions', orderOf(node).map((k) => h('li', h('button.action-row' + (ui.filterAction === k ? '.on' : ''), {
-      type: 'button', 'aria-pressed': ui.filterAction === k ? 'true' : 'false',
-      on: { click: () => { ui.filterAction = ui.filterAction === k ? -1 : k; render(); } },
-    }, h('span.swatch', { style: { background: `var(--act-${rs[k].role})` } }), h('span.grow', rs[k].label),
-      h('span.mono', pct(freqs[k], 1)), h('span.mono.muted', num(combos[k], 0) + ' c'))))));
 }
 
 function handDetail(node) {
@@ -661,23 +593,6 @@ function bbChartPanel(node) {
     ch.blend ? blendNote(ch.blend, stack) : stack !== depth ? h('p.small.muted', `Pas de chart à ${stack}bb : c'est ton chart ${depth}bb qui s'applique tel quel.`) : null,
     h('ul.chart-rows', rows.filter(([, v]) => v > 0.0005 * tot).map(([label, v, color]) => h('li',
       h('span.swatch', { style: { background: color } }), label, h('span.mono', pct(v / tot, 1))))));
-}
-
-// Push/fold equilibrium (15bb and less): what it is and how wide each side plays.
-function pushFoldPanel(node) {
-  const pf = pushFoldSpot(node.st);
-  if (!pf) return null;
-  const s = pf.kind === 'push' ? pf.nash.push[pf.i] : pf.nash.call[pf.i][pf.j];
-  const share = comboShare(s);
-  return h('section.panel.chart-panel.solver-panel.solved', { 'aria-label': 'Équilibre tapis ou fold' },
-    h('div.panel-title', `Équilibre tapis / fold · ${node.st.cfg.stack}bb`),
-    h('p.small', h('strong', 'Stratégie résolue (Nash, chip EV).'), pf.kind === 'push'
-      ? ` Premier à parler, ${POS[pf.i]} part à tapis ou se couche. Chaque joueur derrière paie le tapis avec sa range d'équilibre.`
-      : ` ${POS[pf.j]} paie ou se couche face au tapis de ${POS[pf.i]}, dont la range est celle de l'équilibre.`),
-    h('ul.chart-rows',
-      h('li', h('span.swatch', { style: { background: pf.kind === 'push' ? 'var(--act-allin)' : 'var(--act-call)' } }), pf.kind === 'push' ? 'Tapis' : 'Call', h('span.mono', pct(share, 1))),
-      h('li', h('span.swatch', { style: { background: 'var(--act-fold)' } }), 'Fold', h('span.mono', pct(1 - share, 1)))),
-    h('p.small.muted', 'Pas de chart à cette profondeur : équilibre calculé par RaiseMyPoker sur les 169 mains, avec les équités préflop (±0,4 %). Sans ICM ni prime : en KO ou près de l\'argent, c\'est le modèle qui s\'applique.'));
 }
 
 // Preflop spots with no chart of the user's: say where the strategy comes from.
