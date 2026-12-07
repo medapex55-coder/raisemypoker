@@ -21,6 +21,11 @@ function rpc(worker) {
     waiting.delete(e.data.id);
     if (e.data.error) w.reject(new Error(e.data.error)); else w.resolve(e.data);
   };
+  // A crash (out of memory, file not loaded) never answers: fail what waits for it.
+  worker.onerror = (e) => {
+    for (const w of waiting.values()) w.reject(new Error(e.message || 'river worker failed'));
+    waiting.clear();
+  };
   return {
     call(msg) {
       const id = next++;
@@ -40,7 +45,8 @@ export async function createParallelSolver(root, ranges, workers, { flop = false
   const W = Math.max(1, Math.min(workers, cards.length));
   const subs = Array.from({ length: W }, () => rpc(new Worker(new URL('./solver-sub.js', import.meta.url), { type: 'module' })));
   const owner = new Map(cards.map((c, k) => [c, k % W]));
-  const inits = await Promise.all(subs.map((s, w) => s.call({ type: 'init', root, ranges, flop, locks, cards: cards.filter((_, k) => k % W === w) })));
+  const inits = await Promise.all(subs.map((s, w) => s.call({ type: 'init', root, ranges, flop, locks, cards: cards.filter((_, k) => k % W === w) })))
+    .catch((err) => { for (const s of subs) s.close(); throw err; });
   const stats = { ...ctx.stats, workers: W, nodes: ctx.stats.nodes + inits.reduce((a, r) => a + r.stats.nodes, 0) };
   const pairs = pairWeight(reach0, ix0);
   const rangeValue = (p, cfv) => { let x = 0; for (const i of ix0[p]) x += reach0[p][i] * cfv[i]; return x / pairs; };

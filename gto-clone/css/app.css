@@ -257,7 +257,7 @@ table.data td .freqbar { min-width: 120px; }
 .legend li { display: flex; gap: var(--s2); align-items: center; font-size: var(--fs-sm); padding: 2px 0; }
 .legend .mono { margin-left: auto; }
 .session { border-top: 1px solid var(--border); }
-.session-head { width: 100%; display: flex; gap: var(--s3); align-items: center; padding: var(--s2); background: none; border: 0; text-align: left; }
+.session-head { flex-wrap: wrap; width: 100%; display: flex; gap: var(--s3); align-items: center; padding: var(--s2); background: none; border: 0; text-align: left; }
 .session-head:hover { background: var(--surface-2); }
 table.data.compact td { padding: 2px var(--s2); }
 .design-page { display: flex; flex-direction: column; gap: var(--s3); }

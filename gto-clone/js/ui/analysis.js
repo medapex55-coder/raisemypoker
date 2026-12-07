@@ -7,7 +7,7 @@ import { FreqBar, PlayingCard } from './components.js';
 import { POS, STREETS, actionLabel, actionRole, actionKey, pot, toCallOf, stateKey } from '../engine/game.js';
 import { analyze, rangesOf, comboFreqs, comboEVs } from '../engine/strategy.js';
 import { parseCard, comboIndex } from '../engine/cards.js';
-import { addNodes } from '../engine/solutions.js';
+import { addNodes, solutionEpoch } from '../engine/solutions.js';
 import { solverClient } from '../engine/solver-client.js';
 import { fetchWinamaxHand } from '../data/winamax.js';
 import { replayHand } from '../data/handanalysis.js';
@@ -20,6 +20,7 @@ const fr = (x, d = 1) => num(x, d).replace('.', ',');
 const ui = { link: '', solveFlop: true, running: false, error: null, hand: null, rep: null, progress: {}, results: null };
 let root = null;
 let client = null;
+let runId = 0; // a stopped run must not go on in the background
 
 export function renderAnalysis(el) {
   root = el;
@@ -28,10 +29,12 @@ export function renderAnalysis(el) {
 
 async function run() {
   if (ui.running) return;
+  const id = ++runId;
   Object.assign(ui, { running: true, error: null, hand: null, rep: null, progress: {}, results: null });
   render();
   try {
     const hand = await fetchWinamaxHand(ui.link.trim());
+    if (id !== runId) return;
     ui.hand = hand;
     const rep = replayHand(hand);
     ui.rep = rep;
@@ -48,12 +51,17 @@ async function run() {
       ui.progress[s] = { iterations: 0, ms: 0 };
       render();
       client ??= solverClient();
+      const epoch = solutionEpoch();
       const res = await client.solve(first.st, rangesOf(first.st), opts, (m) => { ui.progress[s] = m; render(); });
       const meta = { street: s, exploitability: res.exploitability, iterations: res.iterations, ms: res.ms };
       ui.progress[s] = { ...meta, done: true };
       const next = rep.steps.find((x) => x.street > s);
       const keys = [...heroSteps.filter((x) => x.street === s).map((x) => stateKey(x.st)), ...(next ? [stateKey(next.st)] : [])];
-      for (const key of keys) addNodes(await client.path(res.solveId, key), meta);
+      for (const key of keys) {
+        const nodes = await client.path(res.solveId, key);
+        if (id !== runId) return;
+        addNodes(nodes, meta, epoch);
+      }
       render();
     }
     ui.results = heroSteps.map((step) => {
@@ -62,6 +70,9 @@ async function run() {
       return { step, node, k, g: gradeDecision(node, hero, k), f: comboFreqs(node, hero), ev: comboEVs(node, hero), why: explain(node, hero) };
     });
   } catch (err) {
+    if (id !== runId) return;
+    client?.close(); // a crashed worker is not used again
+    client = null;
     ui.error = err.message || String(err);
   }
   ui.running = false;
@@ -69,6 +80,7 @@ async function run() {
 }
 
 function stop() {
+  runId++;
   client?.close();
   client = null;
   ui.running = false;

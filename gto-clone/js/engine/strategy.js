@@ -14,7 +14,7 @@ import { OPEN_CHARTS_EXACT } from '../data/charts-exact.js';
 import { userOpenChart, userBbCharts, userVsChart, onUserCharts, nearestStack, userOpenStacks, userBbStacks, userVsStacks } from '../data/user-charts.js';
 import { VS_OPEN_100 } from '../data/charts-100.js';
 import { stageBubbleFactor } from './icm.js';
-import { solutionAt, onSolution } from './solutions.js';
+import { solutionAt, onSolution, clearSolutions } from './solutions.js';
 import { pushFoldNash, PUSH_FOLD_STACK } from './pushfold.js';
 import {
   POS, legalActions, stateKey, replay, actionKey, pot, toCallOf, isIP, opponentOf, remaining, alive, SHOVE_STACK, isHU, seatCfg, jamOption,
@@ -85,7 +85,7 @@ export const getOpenStyle = () => openStyle;
 export function setOpenStyle(s) {
   if (s === openStyle) return;
   openStyle = s;
-  cache.clear();
+  clearSolutions(); // clears the cache too
 }
 
 // Which chart set a stack plays: the nearest depth among 20, 25, 50 and 100bb.
@@ -640,7 +640,7 @@ function makeNode(st, ranges) {
 export const isCached = (st) => cache.has(stateKey(st));
 // A new solution changes nodes and the ranges below them: start over.
 onSolution(() => cache.clear());
-onUserCharts(() => cache.clear());
+onUserCharts(clearSolutions);
 
 // Each player's range at this point of the hand (weights per combo), from the
 // parent decision's strategy. Works on states waiting for a board too.

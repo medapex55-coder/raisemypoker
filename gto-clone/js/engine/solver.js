@@ -118,6 +118,12 @@ function lockArray(freqs) {
   }
   return a;
 }
+// A showdown's chips: what one player put in above the other was never called
+// (the BB, who paid the ante, has 1bb less behind) and goes back to them.
+function matched(put, total) {
+  const m = Math.min(put[0], put[1]);
+  return { put: [m, m], pot: total - Math.abs(put[0] - put[1]) };
+}
 function buildNode(st, ctx, ix) {
   const { players, inv0, stats } = ctx;
   if (st.terminal) {
@@ -126,7 +132,7 @@ function buildNode(st, ctx, ix) {
     if (st.terminal === 'fold') return { kind: 'fold', win: players.indexOf(st.winner), put, pot: pot(st), ix };
     const bk = st.board.join();
     if (!ctx.orders.has(bk)) ctx.orders.set(bk, showdownOrder(st.board, union(ix[0], ix[1])));
-    return { kind: 'show', put, pot: pot(st), ix, order: ctx.orders.get(bk) };
+    return { kind: 'show', ...matched(put, pot(st)), ix, order: ctx.orders.get(bk) };
   }
   if (st.needBoard) {
     const turn = st.street === 2 && ctx.flop;
@@ -172,7 +178,7 @@ function absTurn(st, ctx, ix) {
   const orders = riverOrders(ctx, board, ix);
   const put = (add) => [0, 1].map((q) => base[q] + add[q] - inv0[players[q]]);
   const total = (add) => dead + base[0] + base[1] + add[0] + add[1];
-  const eq = (add) => { stats.terminals++; return { kind: 'eq', put: put(add), pot: total(add), ix, orders, share: 1 / (52 - board.length - 4) }; };
+  const eq = (add) => { stats.terminals++; return { kind: 'eq', ...matched(put(add), total(add)), ix, orders, share: 1 / (52 - board.length - 4) }; };
   if (st.toAct < 0) return eq([0, 0]); // all-in before the turn: run it out
   function rec(p, add, checked) {
     const toCall = add[1 - p] - add[p];
@@ -184,7 +190,7 @@ function absTurn(st, ctx, ix) {
       go('fold', add, { kind: 'fold', win: 1 - p, put: put(add), pot: total(add), ix });
       const call = add.slice(); call[p] += Math.min(toCall, rem);
       go('call', call, eq(call));
-      if (rem > toCall) { const jam = add.slice(); jam[p] += rem; go('allin', jam, rec(1 - p, jam, false)); }
+      if (rem > toCall && remaining(st, players[1 - p]) > add[1 - p]) { const jam = add.slice(); jam[p] += rem; go('allin', jam, rec(1 - p, jam, false)); }
     } else {
       go('check', add, checked ? eq(add) : rec(1 - p, add, true));
       let b = Math.round(total(add) * TURN_BET * 2) / 2;

@@ -21,11 +21,11 @@ self.onmessage = async (e) => {
       // Flop: simplified turns (absTurn). Turn and flop run on several workers.
       const flop = root.street === 1;
       const solver = root.street <= 2 && cores > 1 ? await createParallelSolver(root, ranges, Math.min(cores, 8), { flop, locks }) : createSolver(root, ranges, { flop, locks });
+      current = { id, solver, cache: new Map() }; // now: a failed solve's workers are closed by the next one
       const res = await solveWith(solver, {
         ...opts, keep: true,
         onProgress: (iterations, exploitability, ms) => self.postMessage({ id, type: 'progress', iterations, exploitability, ms }),
       });
-      current = { id, solver, cache: new Map() };
       self.postMessage({ id, type: 'done', exploitability: res.exploitability, iterations: res.iterations, tree: res.tree, ms: Date.now() - t0 });
     } else if (type === 'path') {
       if (!current || current.id !== e.data.solveId) throw new Error('solution gone');

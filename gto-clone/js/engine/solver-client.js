@@ -11,6 +11,11 @@ export function solverClient() {
     waiting.delete(m.id);
     if (m.type === 'error') w.reject(new Error(m.message)); else w.resolve(m);
   };
+  worker.onerror = (e) => {
+    e.preventDefault?.();
+    for (const w of waiting.values()) w.reject(new Error(e.message || 'démarrage du solver impossible'));
+    waiting.clear();
+  };
   const call = (msg, progress) => {
     const id = next++;
     const promise = new Promise((resolve, reject) => waiting.set(id, { resolve, reject, progress }));

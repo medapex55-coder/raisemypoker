@@ -9,7 +9,7 @@ import { h, num, toast } from './dom.js';
 import { replay, alive, stateKey, actionKey, actionLabel, actionRole, POS } from '../engine/game.js';
 import { CLASSES } from '../engine/cards.js';
 import { rangesOf } from '../engine/strategy.js';
-import { addNodes, setProvider, dropUnder } from '../engine/solutions.js';
+import { addNodes, setProvider, dropUnder, solutionEpoch } from '../engine/solutions.js';
 import { lockAt, setLock, clearLock, locksUnder, lockKeysUnder } from '../engine/locks.js';
 import { getSettings } from '../store.js';
 
@@ -62,11 +62,19 @@ function getWorker() {
     else if (m.type === 'done') done(job, m);
     else { job.error = m.message; rerender(); }
   };
+  worker.onerror = (e) => {
+    e.preventDefault?.();
+    for (const w of waiting.values()) w.reject(new Error('worker failed'));
+    waiting.clear();
+    worker = null;
+    if (job) { job.error = e.message || 'démarrage du solver impossible'; rerender(); }
+  };
   return worker;
 }
 
 // The solve is over: the worker holds the solution; register how to fetch it.
 function done(j, m) {
+  if (j.epoch !== solutionEpoch()) { j.error = 'tes chartes ont changé pendant le calcul, relance-le.'; rerender(); return; }
   const meta = { street: j.street, exploitability: m.exploitability, iterations: m.iterations, ms: m.ms, locks: j.locks };
   const inflight = new Map();
   const provider = {
@@ -77,9 +85,9 @@ function done(j, m) {
       const p = new Promise((resolve, reject) => waiting.set(id, { resolve, reject }))
         .then((nodes) => {
           if (!nodes.some((n) => n.key === key)) provider.missing.add(key);
-          addNodes(nodes, meta);
+          addNodes(nodes, meta, j.epoch);
         })
-        .catch(() => { setProvider(null); })
+        .catch(() => { if (j.epoch === solutionEpoch()) setProvider(null); })
         .finally(() => inflight.delete(key));
       inflight.set(key, p);
       worker.postMessage({ type: 'path', id, solveId: j.id, key });
@@ -99,7 +107,7 @@ function start(root) {
   const key = stateKey(root);
   const locks = locksUnder(key);
   dropUnder(key);
-  job = { id, key, street: root.street, iterations: 0, exploitability: null, ms: 0, locks: Object.keys(locks).length };
+  job = { id, key, epoch: solutionEpoch(), street: root.street, iterations: 0, exploitability: null, ms: 0, locks: Object.keys(locks).length };
   getWorker().postMessage({ type: 'solve', id, root, ranges: rangesOf(root), locks, ...opts });
   rerender();
 }
@@ -128,7 +136,7 @@ export function solverPanel(node, onChange, selected = null) {
       job.error ? h('p.small.neg', 'Le calcul a échoué : ' + job.error)
         : h('p.small', h('span.spinner.sm'), ` Calcul de l'équilibre${job.locks ? ` avec ${plural(job.locks, 'verrou')}` : ''}… ${job.iterations} itérations · ${Math.round(job.ms / 1000)} s${ex}`),
       job.key === stateKey(streetRoot(st, job.street)) ? null : h('p.small.muted', 'Calcul lancé sur un autre spot.'),
-      h('button.btn.ghost.sm', { type: 'button', on: { click: stop } }, 'Arrêter'));
+      h('button.btn.ghost.sm', { type: 'button', on: { click: stop } }, job.error ? 'Fermer' : 'Arrêter'));
   }
   if (node.solved) {
     const m = node.solved;

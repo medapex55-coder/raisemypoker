@@ -1043,6 +1043,40 @@ await test('U42', 'flop solver: simplified turns, parallel matches single-thread
   assert(Math.abs(e1 - e2) < 1e-6 * e1, 'same exploitability: ' + e1 + ' vs ' + e2);
   assert(path.length === 2 && path.every((n) => !n.key.includes('/9c')), 'only the flop nodes come back: ' + path.length);
 });
+await test('U51', 'solver: an uncalled all-in excess goes back to the bettor (the BB, who paid the ante, has 1bb less)', () => {
+  let st = foldTo(initialState({ stack: 8, open: '2' }), 3);
+  st = foldTo(act(st, 'raise'), 5);
+  st = act(st, 'call');
+  const b = ['As', 'Kd', '7c', '4h', '2s'].map(parseCard);
+  st = act(act(dealBoard(st, b.slice(0, 3)), 'check'), 'check');
+  st = act(act(dealBoard(st, [b[3]]), 'check'), 'check');
+  st = dealBoard(st, [b[4]]);
+  const r = POS.map(() => new Float32Array(1326));
+  for (const i of CLASS_BY_NAME.KK.combos) r[5][i] = 1; // BB always wins
+  for (const i of CLASS_BY_NAME.JTs.combos) r[3][i] = 1;
+  const facing = act(act(st, 'check'), 'allin');
+  const P = pot(st), behind = remaining(st, 5);
+  assert(remaining(st, 3) === behind + 1, 'the BTN covers by the ante: ' + remaining(st, 3) + ' vs ' + behind);
+  const res = solve(st, r, { maxIters: 25 });
+  const n = res.nodes.find((x) => x.key === stateKey(facing));
+  const ev = n.evs[n.actions.indexOf('C')][CLASS_BY_NAME.KK.combos.find((i) => !COMBOS[i].includes(parseCard('Kd')))];
+  near(ev, P + behind, 1e-3, 'BB wins the pot and the matched part only');
+});
+await test('U52', 'changing the charts or the open style drops the solutions computed with the old ranges', async () => {
+  const { addNodes, solutionAt, solutionEpoch } = await import('./engine/solutions.js');
+  const put = (at) => addNodes([{ key: 'k', actions: [], freqs: [], evs: [] }], {}, at);
+  put();
+  setOpenStyle('tight');
+  const gone = !solutionAt('k');
+  const old = solutionEpoch();
+  put(old);
+  clearUserCharts();
+  const gone2 = !solutionAt('k');
+  put(old); // a solve that started before the change
+  const late = !solutionAt('k');
+  setOpenStyle('standard');
+  assert(gone && gone2 && late, [gone, gone2, late].join());
+});
 await test('U43', 'custom postflop raise: a 2.5x size joins the default 3x when facing a bet', () => {
   const cfg = { stack: 50, open: '2', players: { 5: { sizes: { raise: [2.5] } } } };
   let st = foldTo(initialState(cfg), 2);

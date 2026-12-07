@@ -6,11 +6,22 @@
 // the nodes on the way to a state when Study opens it.
 const solved = new Map();
 const listeners = new Set();
+let epoch = 0; // goes up when the ranges the solutions come from change (clearSolutions)
 let provider = null; // { prefix, meta, fetch(key) -> Promise }
 
 export const solutionAt = (key) => solved.get(key) || null;
 
-export function addNodes(nodes, meta) {
+export const solutionEpoch = () => epoch;
+// The charts or the open style changed: every solution was computed with the old ranges.
+export function clearSolutions() {
+  epoch++;
+  solved.clear();
+  provider = null;
+  for (const f of listeners) f();
+}
+// at: the epoch the solve started in; nodes from before a change are dropped.
+export function addNodes(nodes, meta, at = epoch) {
+  if (at !== epoch) return;
   for (const n of nodes) solved.set(n.key, { ...n, meta });
   for (const f of listeners) f();
 }

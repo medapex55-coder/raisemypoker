@@ -64,7 +64,7 @@ function openSettings() {
     h('div.field', h('div.field-label', 'Charts d\'open (first in)'), Segmented('Style d\'open', [{ value: 'tight', label: 'Tight' }, { value: 'standard', label: 'Standard' }, { value: 'loose', label: 'Loose' }], s.openStyle, (v) => { setSetting('openStyle', v); setOpenStyle(v); draw(); refresh(); })),
     h('div.field', h('div.field-label', 'Cases de la grille'), Segmented('Mode de grille', [{ value: 'full', label: 'Pleine hauteur' }, { value: 'weight', label: 'Selon le poids dans la range' }], s.gridMode, (v) => { setSetting('gridMode', v); draw(); refresh(); })),
     h('label.check', h('input', { type: 'checkbox', checked: s.cellNumbers, on: { change: (e) => { setSetting('cellNumbers', e.target.checked); refresh(); } } }), ' Afficher les chiffres dans les cases'),
-    h('p.muted.small', 'Les opens first in suivent tes charts. Tous les autres spots sont générés par des règles simples pour l\'entraînement, pas par un solveur.'),
+    h('p.muted.small', 'Les opens first in suivent tes charts. Les autres spots préflop suivent tes chartes importées, sinon un modèle simple. Postflop, le modèle sert tant que le solver (heads-up) reste à lancer.'),
   );
   draw();
   const wrap = h('div.overlay.drawer-wrap', { on: { mousedown: (e) => { if (e.target === wrap) close(); } } },
