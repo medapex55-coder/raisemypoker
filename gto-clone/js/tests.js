@@ -27,6 +27,7 @@ import { handIdFromLink, handUrl, parseWinamaxHand } from './data/winamax.js';
 import { replayHand } from './data/handanalysis.js';
 import { WINAMAX_HAND } from './fixture-winamax.js';
 import { contributions, handResult, equityShare, handFlags, handRecord, heroBusted, results as handTotals, hudTotals } from './data/handstats.js';
+import { playerFlags, madeHand, addHands, readPlayer, lineSentence } from './data/villains.js';
 
 // Synthetic PokerStars files (made up for the tests, same layout as the real ones).
 const PS_SUMMARY = `PokerStars Tournament #111, No Limit Hold'em
@@ -777,6 +778,22 @@ await test('D10', 'HUD counters: RFI and steal from the BTN, fold in the BB to a
   const t = hudTotals([handRecord(a), handRecord(b)]);
   assert(t.VPIP.opp === 2 && t.VPIP.hit === 1 && t.FBS.hit === 1, 'totals');
 });
+await test('D20', 'opponent profiles: counters, shown hand, pair rank, tête-à-tête, no double count', () => {
+  const [a, b] = parseFile(PS_HANDS2).hands.hands;
+  const f5 = playerFlags(a, 'V5');
+  assert(f5.VPIP === 1 && f5.PFR === 0 && f5.CC === 1 && f5.DONK === 1 && f5.WTSD === 1 && f5.WSD === 1 && f5.ag === 1 && f5.ca === 1, `V5 ${JSON.stringify(f5)}`);
+  assert(madeHand('Kh9h', ['Kc', '7d', '2s']) === 'P1' && madeHand('7c7s', ['Kc', '9d', '8s', '3h', '2d']) === 'P4' && madeHand('Qh8c', ['Kc', 'Qd', '8s']) === '2P', 'pairs');
+  assert(madeHand('5h4c', ['Kc', 'Kd', '9s', '9h', '2d']) === 'A' && madeHand('AhAd', ['Kc', '7d', '2s']) === 'OP' && madeHand('9h8h', ['Th', '7d', '6s']) === 'M', 'air, overpair, straight');
+  const rec = addHands(addHands({ ids: [], p: {} }, [a, b], ['Hero']), [a], ['Hero']);
+  const v5 = rec.p.V5;
+  assert(v5.n === 2 && v5.hu === 1 && v5.net < 0 && v5.sd.length === 1 && !rec.p.Hero, `V5 record ${JSON.stringify({ ...v5, c: null })}`);
+  assert(v5.sd[0].m === 'M' && v5.sd[0].l[0] === 'call' && v5.sd[0].l[1] === 'BC', `shown hand ${JSON.stringify(v5.sd[0])}`);
+  assert(lineSentence(['call', 'XC', 'XC', 'XC']) === 'check-call au flop, au turn et à la river', lineSentence(['call', 'XC', 'XC', 'XC']));
+  const station = { n: 60, hu: 0, net: 0, ag: 2, ca: 20, c: { VPIP: [60, 30], PFR: [60, 4], FRB: [6, 1] }, sd: [
+    { c: '7c7s', b: 'Kc9d8s3h2d', l: ['call', 'XC', 'XC', 'XC'], m: 'P4' }, { c: 'Qh5h', b: 'Kc9dQs3h2d', l: ['call', 'XC', 'XC', 'XC'], m: 'P2' }] };
+  const r = readPlayer(station);
+  assert(r.type === 'station' && r.reads.some((x) => /river avec des mains faibles/.test(x.text) && x.ex.m === 'P4') && r.tips.some((t) => /ne bluffe pas/.test(t)), JSON.stringify(r));
+});
 const share = (node, type) => { const o = overallFreqs(node); return node.actions.reduce((a, x, k) => a + (x.type === type ? o.freqs[k] : 0), 0); };
 // A 4.5bb open: no chart of the user's covers it, so the model's adjustments show.
 const bbVsBtn = (cfg) => { let st = foldTo(initialState({ stack: 30, open: '4.5', ...cfg }), 3); st = foldTo(act(st, 'raise'), 5); return analyze(st); };
@@ -1388,12 +1405,23 @@ await test('F08-H1', 'practice at 50bb: the stack choice reaches the table', asy
   byRole('button', 'Terminer la session').click();
   await sleep(300);
 });
-await test('F09-H1', 'leakfinder live action lists the trained spot', async () => {
+await test('F09-H1', 'leakfinder live action: one profile per opponent, with the shown hand', async () => {
+  await load('#/data');
+  const at = (p) => new URL(p, frame.contentWindow.location.href).href;
+  const ds = await frame.contentWindow.eval(`import('${at('js/data/datastore.js')}')`);
+  const vl = await frame.contentWindow.eval(`import('${at('js/data/villains.js')}')`);
+  ds.clearAll();
+  ds.importFiles([{ name: 'h.txt', text: PS_HANDS2 }]);
+  await vl.villainsReady();
   await load('#/leaks');
-  const tab = await waitFor(() => [...doc().querySelectorAll('button')].find((b) => b.textContent === 'Live action'));
-  tab.click();
-  const card = await waitFor(() => [...doc().querySelectorAll('.la-card .la-title')].find((t) => /first in · 50–80bb/.test(t.textContent)));
-  assert(card, 'card for the 50bb first-in spot');
+  (await waitFor(() => [...doc().querySelectorAll('[aria-label="Vue Leakfinder"] button')].find((b) => b.textContent === 'Live action'))).click();
+  const row = await waitFor(() => [...doc().querySelectorAll('tr.v-row')].find((r) => r.querySelector('.v-name').textContent === 'V5'));
+  assert(doc().querySelectorAll('tr.v-row').length === 5, `5 opponents: ${doc().querySelectorAll('tr.v-row').length}`);
+  assert(/^2$/.test(row.children[2].textContent), `hands with V5: ${row.children[2].textContent}`);
+  row.click();
+  const card = await waitFor(() => doc().querySelector('.v-card'));
+  assert(/1 pot en tête-à-tête/.test(card.textContent) && /Brelan ou mieux/.test(card.textContent) && /mise/.test(card.querySelector('.v-sd').textContent), `card: ${card.textContent.slice(0, 300)}`);
+  ds.clearAll();
 });
 await test('F10-H1', 'my data: an import is a session with a recap, a run meter and HUD stats', async () => {
   await load('#/data');

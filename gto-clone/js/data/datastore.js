@@ -5,6 +5,7 @@ import { parseFile, money } from './parsers.js';
 import { extractDecisions } from './decisions.js';
 import { handRecord } from './handstats.js';
 import { hashStr } from '../engine/rng.js';
+import { storeHands, dropVillains } from './villains.js';
 
 // Anti-duplicate rule:
 // - a file already imported (same content) is skipped;
@@ -14,10 +15,11 @@ import { hashStr } from '../engine/rng.js';
 //   even when it shows up in two files.
 const KEY = /[?&]test=1/.test(location.search) ? 'gtoc.data.test' : 'gtoc.data.v1';
 export const DATA_KEY = KEY;
+// v4: opponent profiles (Leakfinder › Live action), built from the hand histories.
 // v3: decisions keep the exact stack depth from 10 to 20bb (one chart per stack).
 // v2: Winamax uncalled bets and re-entries read from the hands. Hand records
 // are only rebuilt from the files, so older data asks for one re-import.
-const VERSION = 3;
+const VERSION = 4;
 const EMPTY = () => ({ v: VERSION, tournaments: {}, decisions: {}, hands: {}, sessions: [], screenNames: [], files: {} });
 const fingerprint = (text) => `${text.length}:${hashStr(text)}`;
 let db = load();
@@ -63,6 +65,7 @@ export function setGateway(g, room = 'winamax') { db[gwKey(room)] = g; save(); }
 export function setScreenNames(list) { db.screenNames = list; Object.values(db.tournaments).forEach(derive); save(); }
 export function setType(key, type) { if (db.tournaments[key]) { db.tournaments[key].type = type; db.tournaments[key].typeSet = true; save(); } }
 export function removeTournament(key) {
+  dropVillains([key]);
   delete db.tournaments[key]; delete db.decisions[key]; delete db.hands[key];
   for (const fp in db.files) if (db.files[fp] === key) delete db.files[fp]; // so it can be imported again
   save();
@@ -71,6 +74,7 @@ export function removeTournament(key) {
 export function clearAll() {
   const gateways = {};
   for (const k in db) if (k.startsWith('gateway') && db[k]) gateways[k] = { ...db[k], seen: {}, last: null };
+  dropVillains(Object.keys(db.tournaments));
   db = { ...EMPTY(), screenNames: db.screenNames, ...gateways };
   save();
 }
@@ -148,6 +152,7 @@ export function importFiles(files, { source = 'manual' } = {}) {
       db.decisions[t.key] = [...(db.decisions[t.key] || []).filter((d) => !ids.has(String(d.h))), ...decisions];
       const recs = hh.hands.map(handRecord).filter(Boolean).map((r) => ({ ...r, s: before.get(String(r.h)) || sid }));
       db.hands[t.key] = [...(db.hands[t.key] || []).filter((r) => !ids.has(String(r.h))), ...recs];
+      storeHands(t.key, hh.room, hh.hands, db.screenNames.slice()); // opponent profiles, in the background
       t.handsCount = db.hands[t.key].length;
       t.hhBounty = db.hands[t.key].reduce((a, r) => a + (r.b || 0), 0);
       // A bust followed by more hands is a re-entry.

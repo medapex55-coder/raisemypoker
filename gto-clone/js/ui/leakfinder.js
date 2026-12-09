@@ -1,12 +1,12 @@
 import { h, mount, pct } from './dom.js';
 import { StatTile, Segmented } from './components.js';
 import { WinningsChart } from './chart.js';
-import { getDecisions, getTournaments, getHandRecords } from '../data/datastore.js';
-import { getSessions } from '../store.js';
+import { getDecisions, getTournaments, getHandRecords, getScreenNames } from '../data/datastore.js';
 import { hudTotals, results } from '../data/handstats.js';
 import {
-  analyzeDecisions, prepareSpots, verdict, SCEN, STACK_GROUPS, spotTitle, spotStory, keyMetric, liveAction, sessionReview,
+  analyzeDecisions, prepareSpots, verdict, SCEN, STACK_GROUPS, spotTitle, spotStory, keyMetric, sessionReview,
 } from '../data/leaks.js';
+import { loadVillains, readPlayer, rate, af, TYPES, MADE_TEXT, MADE_LEVEL, lineText, lineSentence } from '../data/villains.js';
 import { spotTarget, trainingDecisions } from '../data/program.js';
 import { prepareSpot, startProgram } from './practice.js';
 import { playSessions } from '../data/playsessions.js';
@@ -26,6 +26,7 @@ const plural = (n, one, many) => `${n} ${n > 1 ? many : one}`;
 
 export async function renderLeaks(el) {
   root = el;
+  villains = null; // read again: an import may have added hands
   const label = h('span', 'Analyse de tes mains…');
   mount(root, h('div.panel.loading', h('div.spinner'), label));
   await prepareSpots(trainingDecisions(), (x) => { label.textContent = `Analyse de tes mains… ${Math.round(x * 100)} %`; });
@@ -255,63 +256,194 @@ function handList(s) {
       h('td', h('a.small', { href: x.link }, 'Ouvrir dans Étude'))))));
 }
 
-// ---------- Live action ----------
-const STATUS = {
-  learned: ['Assimilé', 'pos', 'Dans tes tournois, tu joues maintenant ce spot comme la stratégie.'],
-  progress: ['En progrès', 'warn', 'Mieux, mais encore des erreurs en tournoi. Retravaille-le.'],
-  notyet: ['Pas encore assimilé', 'neg', 'En tournoi, ton jeu dans ce spot s\'écarte encore beaucoup de la stratégie. Retravaille-le.'],
-  thin: ['Trop peu de mains', 'muted', 'Tu as joué ce spot moins de 3 fois depuis l\'entraînement. Attends d\'autres tournois.'],
-  waiting: ['Pas rejoué depuis', 'muted', 'Aucune main de tournoi dans ce spot depuis ton entraînement. Importe tes prochains tournois dans Mes données.'],
-  postflop: ['Postflop', 'muted', 'Leakfinder ne lit que le préflop pour l\'instant : ce spot ne peut pas encore être comparé à tes tournois.'],
+// ---------- Live action: the opponents ----------
+// One profile per screen name the hero sat with: hands together, preflop and
+// postflop stats, what the shown hands say, and how to play against them.
+const live = { q: '', sort: 'hands', min: 1, type: 'all', open: null, limit: 40 };
+let villains = null; // loaded once per visit of the page
+let loading = null;
+
+const VSTATS = {
+  preflop: [
+    { k: 'VPIP', name: 'VPIP', lo: 18, hi: 28, why: 'Mains où il met de l\'argent volontairement avant le flop (call ou relance).' },
+    { k: 'PFR', name: 'Relance (PFR)', lo: 13, hi: 22, why: 'Mains où il relance avant le flop.' },
+    { k: 'RFI', name: 'Ouverture', lo: 18, hi: 35, why: 'Quand tout le monde s\'est couché jusqu\'à lui : à quelle fréquence il ouvre en relançant.' },
+    { k: 'LIMP', name: 'Limp', lo: 0, hi: 6, why: 'Quand personne n\'est entré : à quelle fréquence il paie juste la grosse blinde.' },
+    { k: 'ATS', name: 'Vol de blindes', lo: 30, hi: 48, why: 'Depuis CO, BTN ou SB quand personne n\'est entré : à quelle fréquence il ouvre.' },
+    { k: '3B', name: '3-bet', lo: 5, hi: 11, why: 'Face à une ouverture : à quelle fréquence il relance.' },
+    { k: 'CC', name: 'Call d\'une relance', lo: 8, hi: 25, why: 'Face à une ouverture : à quelle fréquence il paie (blindes comprises).' },
+    { k: 'F3B', name: 'Fold au 3-bet', lo: 40, hi: 60, why: 'Il a ouvert et on le 3-bet : à quelle fréquence il se couche.' },
+    { k: '4B', name: '4-bet', lo: 10, hi: 25, why: 'Face à un 3-bet : à quelle fréquence il relance encore.' },
+    { k: 'FBS', name: 'Fold BB au vol', lo: 35, hi: 60, why: 'De grosse blinde face à un vol (CO, BTN, SB) : à quelle fréquence il se couche.' },
+  ],
+  postflop: [
+    { k: 'CB', name: 'C-bet flop', lo: 50, hi: 70, why: 'Il a relancé avant le flop : à quelle fréquence il mise au flop.' },
+    { k: 'CB2', name: '2e barrel turn', lo: 40, hi: 60, why: 'Il a c-bet le flop et on l\'a payé : à quelle fréquence il mise encore au turn.' },
+    { k: 'FCB', name: 'Fold au c-bet', lo: 35, hi: 55, why: 'Il a payé avant le flop et le relanceur mise au flop : à quelle fréquence il se couche.' },
+    { k: 'RCB', name: 'Relance du c-bet', lo: 5, hi: 14, why: 'Face à un c-bet au flop : à quelle fréquence il relance.' },
+    { k: 'FCB2', name: 'Fold au 2e barrel', lo: 35, hi: 55, why: 'Il a payé le c-bet flop, le relanceur mise encore au turn : à quelle fréquence il se couche.' },
+    { k: 'DONK', name: 'Donk bet', lo: 0, hi: 8, why: 'Il n\'a pas relancé avant le flop mais mise au flop avant le relanceur.' },
+    { k: 'XR', name: 'Check-raise', lo: 4, hi: 12, why: 'Il checke, quelqu\'un mise : à quelle fréquence il relance.' },
+    { k: 'RB', name: 'Mise river', lo: 25, hi: 45, why: 'À la river, quand personne n\'a misé avant lui : à quelle fréquence il mise.' },
+    { k: 'FRB', name: 'Fold à la river', lo: 35, hi: 55, why: 'Face à une mise à la river : à quelle fréquence il se couche. Bas = il paie tout.' },
+    { k: 'WTSD', name: 'Va à l\'abattage', lo: 24, hi: 32, why: 'Quand il voit le flop, à quelle fréquence il va jusqu\'à l\'abattage.' },
+    { k: 'WSD', name: 'Gagne à l\'abattage', lo: 48, hi: 56, why: 'Quand il va à l\'abattage, à quelle fréquence il gagne.' },
+    { k: 'AF', name: 'Agressivité (AF)', lo: 1.8, hi: 3.5, ratio: true, why: 'Après le flop : (mises + relances) ÷ calls. Haut = agressif, bas = passif.' },
+  ],
 };
+const MIN_OPP = 8; // below this, a rate is shown greyed out
+
+function vstatTile(p, d) {
+  let val, sub, tone, ok;
+  if (d.ratio) {
+    const v = af(p), n = p.ag + p.ca;
+    ok = n >= 10;
+    val = Number.isFinite(v) ? v.toFixed(1).replace('.', ',') : v === Infinity ? '∞' : '–';
+    sub = n ? `${p.ag} mises / ${p.ca} calls` : 'pas de donnée';
+    tone = !n ? 'none' : v >= d.lo && v <= d.hi ? 'good' : v >= d.lo * 0.7 && v <= d.hi * 1.3 ? 'near' : 'off';
+  } else {
+    const r = rate(p, d.k, MIN_OPP);
+    ok = r.ok;
+    const v = r.v * 100;
+    val = r.opp ? Math.round(v) + ' %' : '–';
+    sub = r.opp ? `${r.hit} sur ${r.opp}` : 'pas encore vu';
+    const span = Math.max(4, (d.hi - d.lo) / 2);
+    tone = !r.opp ? 'none' : v >= d.lo && v <= d.hi ? 'good' : v >= d.lo - span && v <= d.hi + span ? 'near' : 'off';
+  }
+  const word = tone === 'none' ? '' : tone === 'good' ? 'normal' : (d.ratio ? af(p) : rate(p, d.k).v * 100) > d.hi ? 'élevé' : 'bas';
+  return h('div.hud-stat.vstat' + (ok ? '' : '.thin'), { title: d.why + (ok ? '' : ' Peu de données : à confirmer.') },
+    h('div.name', d.name),
+    h('div.val.' + (ok ? tone : 'none'), val),
+    h('div.sub', sub + (word ? ` · ${word}` : '') + (ok || tone === 'none' ? '' : ' · peu de données')),
+    h('div.why', d.why));
+}
+
+const SUIT = { s: '♠', h: '♥', d: '♦', c: '♣' };
+const cardsEl = (s) => h('span.vcards', (s || '').match(/../g)?.map((c) => h('span.vc.suit-' + c[1], (c[0] === 'T' ? '10' : c[0]) + SUIT[c[1]])) || '–');
+const STREETS = ['Préflop', 'Flop', 'Turn', 'River'];
+function exampleText(s) {
+  return [`${MADE_TEXT[s.m] || '?'} (`, cardsEl(s.c), ' sur ', cardsEl(s.b), `) : ${lineSentence(s.l) || s.l[0]}.`];
+}
+
+async function loadAll() {
+  const tours = getTournaments();
+  const list = await loadVillains(tours.map((t) => t.key), getScreenNames());
+  for (const p of list) { const r = readPlayer(p); p.type = r.type; p.reads = r.reads; p.tips = r.tips; }
+  return list;
+}
 
 function liveView() {
-  const tours = getTournaments();
-  const koTypes = new Map(tours.map((t) => [t.tid, t.type === 'ko' || t.type === 'mystery']));
-  const report = liveAction(getSessions(), getDecisions().map((d) => ({ ...d, ko: koTypes.get(d.t) })), tours);
-  if (!report.length) {
-    return h('div.empty-state',
-      h('p.muted', 'Live action suit les spots que tu travailles dans Entraînement. Entraîne-toi sur un spot (par exemple BB vs BTN à 50bb), puis joue et importe tes tournois dans Mes données : cette page montre si l\'entraînement se voit à la table.'),
-      h('a.btn.primary', { href: '#/practice' }, 'Aller à Entraînement'));
+  if (!villains) {
+    loading ||= loadAll().catch(() => []).then((v) => { villains = v; loading = null; if (tab === 'live' && root?.isConnected) render(); });
+    return h('div.panel.loading', h('div.spinner'), h('span', 'Lecture des profils adverses…'));
   }
-  const count = (st) => report.filter((r) => r.status === st).length;
+  if (!villains.length) {
+    const stale = getTournaments().some((t) => t.handsCount);
+    return h('div.empty-state',
+      h('p.muted', stale
+        ? 'Aucun profil adverse pour l\'instant. Tes tournois ont été importés avant cette fonction : dépose à nouveau tes historiques de mains dans Mes données (ou synchronise ta passerelle) et chaque adversaire aura son profil. Rien n\'est compté deux fois.'
+        : 'Importe tes historiques de mains dans Mes données : chaque joueur que tu affrontes aura ici son profil (stats préflop et postflop, tendances, mains montrées).'),
+      h('a.btn.primary', { href: '#/data' }, 'Aller à Mes données'));
+  }
+  const byType = (t) => villains.filter((p) => p.type === t).length;
+  const listEl = h('div.v-list');
+  const draw = () => mount(listEl, villainList());
+  const search = h('input.v-search', { type: 'search', placeholder: 'Chercher un pseudo…', value: live.q, 'aria-label': 'Chercher un pseudo', on: { input: (e) => { live.q = e.target.value; live.limit = 40; draw(); } } });
+  const sel = (label, key, opts) => h('label.small.v-ctl', label, ' ', h('select', { 'aria-label': label, on: { change: (e) => { live[key] = key === 'min' ? +e.target.value : e.target.value; live.limit = 40; draw(); } } },
+    opts.map(([v, t]) => h('option', { value: v, selected: String(live[key]) === String(v) }, t))));
+  const typeOpts = [['all', 'Tous les profils'], ...Object.entries(TYPES).filter(([k]) => byType(k)).map(([k, t]) => [k, `${t.label} (${byType(k)})`])];
+  draw();
   return [
-    h('p.muted', 'Pour chaque spot travaillé dans Entraînement : tes sessions d\'entraînement, puis toutes les mains de tournoi jouées dans ce spot après la première session. Les tournois importés sont rattachés selon la date et l\'heure où les mains ont été jouées.'),
+    h('p.muted', 'Le profil de chaque joueur que tu as affronté, tiré de tes historiques de mains importés : combien de mains vous avez jouées ensemble, ses stats avant et après le flop, ce que ses mains montrées révèlent, et comment le jouer. Clique sur un joueur pour ouvrir sa fiche.'),
     h('div.stats-row.wide',
-      StatTile('Spots travaillés', report.length),
-      StatTile('Assimilés', h('span.pos', count('learned'))),
-      StatTile('En progrès', count('progress')),
-      StatTile('Pas encore assimilés', h('span.neg', count('notyet'))),
-      StatTile('En attente de mains', count('waiting') + count('thin'))),
-    h('div.la-list', report.map(liveCard)),
+      StatTile('Adversaires', villains.length),
+      StatTile('Profils fiables (100+ mains)', villains.filter((p) => p.n >= 100).length),
+      StatTile('Joueurs faibles', h('span.pos', byType('station') + byType('loosepassive') + byType('maniac')), 'stations, loose passifs, maniaques'),
+      StatTile('Réguliers', byType('tag') + byType('lag'), 'TAG et LAG'),
+      StatTile('Nits', byType('nit') + byType('tightpassive'), 'serrés')),
+    h('div.row.wrap.v-controls', search,
+      sel('Trier par', 'sort', [['hands', 'Mains jouées ensemble'], ['name', 'Pseudo (A→Z)'], ['vpip', 'VPIP'], ['hu', 'Pots en tête-à-tête'], ['recent', 'Vu récemment']]),
+      sel('Profil', 'type', typeOpts),
+      sel('Au moins', 'min', [[1, '1 main'], [20, '20 mains'], [50, '50 mains'], [100, '100 mains'], [300, '300 mains']])),
+    listEl,
   ];
 }
 
-function liveCard(r) {
-  const [label, tone2, note] = STATUS[r.status];
-  const p = r.practice;
-  const m = r.after && r.after.n ? keyMetric(r.after) : null;
-  const mb = r.before && r.before.n >= 3 ? keyMetric(r.before) : null;
-  return h('section.panel.la-card.la-' + r.status,
+function villainList() {
+  const q = live.q.trim().toLowerCase();
+  const vp = (p) => { const r = rate(p, 'VPIP', 1); return r.opp ? r.v : -1; };
+  const sorters = {
+    hands: (a, b) => b.n - a.n,
+    name: (a, b) => a.name.localeCompare(b.name, 'fr', { sensitivity: 'base' }),
+    vpip: (a, b) => vp(b) - vp(a),
+    hu: (a, b) => b.hu - a.hu,
+    recent: (a, b) => (b.last || '').localeCompare(a.last || ''),
+  };
+  const list = villains.filter((p) => p.n >= live.min && (live.type === 'all' || p.type === live.type) && (!q || p.name.toLowerCase().includes(q)))
+    .sort((a, b) => sorters[live.sort](a, b) || b.n - a.n);
+  if (!list.length) return h('p.muted', 'Aucun joueur ne correspond.');
+  const cell = (p, k) => { const r = rate(p, k, 1); return r.opp ? h('td.mono' + (r.opp < MIN_OPP ? '.muted' : ''), Math.round(r.v * 100)) : h('td.mono.muted', '–'); };
+  const toggle = (key) => { live.open = live.open === key ? null : key; mount(root.querySelector('.v-list'), villainList()); };
+  const rows = [];
+  for (const p of list.slice(0, live.limit)) {
+    const t = TYPES[p.type];
+    const isOpen = live.open === p.key;
+    const a = af(p);
+    rows.push(h('tr.v-row' + (isOpen ? '.open' : ''), { tabindex: '0', 'aria-expanded': isOpen ? 'true' : 'false', on: { click: () => toggle(p.key), keydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) toggle(p.key); } } },
+      h('td', h('strong.v-name', p.name), h('span.pill.v-room', p.room)),
+      h('td', h('span.status-pill.' + t.tone, t.label)),
+      h('td.mono', p.n),
+      cell(p, 'VPIP'), cell(p, 'PFR'), cell(p, '3B'),
+      h('td.mono' + (p.ag + p.ca < 10 ? '.muted' : ''), Number.isFinite(a) ? a.toFixed(1).replace('.', ',') : a === Infinity ? '∞' : '–'),
+      cell(p, 'WTSD'),
+      h('td.small', p.reads[0]?.text || h('span.muted', p.n < 20 ? 'Pas encore assez de mains.' : 'Rien de marquant.'))));
+    if (isOpen) rows.push(h('tr.v-detail-row', h('td', { colSpan: 9 }, villainCard(p))));
+  }
+  return [
+    h('div.table-wrap.v-table', h('table.data.v-players',
+      h('thead', h('tr', h('th', 'Pseudo'), h('th', 'Profil'), h('th', 'Mains'), h('th', { title: 'Mains jouées volontairement, en %' }, 'VPIP'), h('th', { title: 'Relance préflop, en %' }, 'PFR'), h('th', { title: '3-bet, en %' }, '3-bet'), h('th', { title: 'Agressivité après le flop' }, 'AF'), h('th', { title: 'Va à l\'abattage, en %' }, 'WTSD'), h('th', 'À retenir'))),
+      h('tbody', rows))),
+    list.length > live.limit ? h('div.row.end', h('button.btn.sm', { type: 'button', on: { click: () => { live.limit += 60; mount(root.querySelector('.v-list'), villainList()); } } }, `Voir plus (${list.length - live.limit} autres)`)) : null,
+  ];
+}
+
+function villainCard(p) {
+  const t = TYPES[p.type];
+  const sd = p.sd.slice().sort((a, b) => (b.at || '').localeCompare(a.at || ''));
+  const toneIcon = { neg: '▲', pos: '●', info: '■' };
+  return h('div.v-card',
     h('div.row.between.wrap',
-      h('div', h('h2.la-title', r.key ? `${spotTitle(r)} · ${r.group}` : r.label), r.key ? h('div.small.muted', spotStory(r)) : null),
-      h('span.status-pill.' + tone2, label)),
-    h('div.la-cols',
-      h('div.la-block',
-        h('div.panel-title', 'Entraînement'),
-        h('p.small', `${plural(r.sessions.length, 'session', 'sessions')} · ${plural(p.n, 'décision', 'décisions')} · score `, h('strong', pct(Math.max(0, p.avg), 0)), ` · ${plural(p.mistakes, 'erreur', 'erreurs')}`),
-        h('ul.la-sessions', r.sessions.map((s) => h('li.small', h('span.mono', fmt(s.start)), ` — ${plural(s.n, 'décision', 'décisions')}, score ${pct(Math.max(0, s.score / s.n), 0)}`)))),
-      h('div.la-block',
-        h('div.panel-title', `En tournoi depuis le ${fmt(r.first)}`),
-        r.after && r.after.n ? [
-          h('p.small', `${plural(r.after.n, 'main', 'mains')} dans ${plural(r.tournaments.length, 'tournoi', 'tournois')} · score `, h('strong', pct(r.after.avg, 0)), ` · ${plural(r.after.mistakes, 'erreur', 'erreurs')}`),
-          m ? h('p.small', metricLine(m)) : null,
-          mb ? h('p.small.muted', `Avant l'entraînement (${plural(r.before.n, 'main', 'mains')}) : ${mb.label.toLowerCase()} ${pct(mb.you, 0)} pour une cible de ${pct(mb.target, 0)}, score ${pct(r.before.avg, 0)} → maintenant ${pct(r.after.avg, 0)}.`) : null,
-          h('table.data.compact',
-            h('thead', h('tr', h('th', 'Joué le'), h('th', 'Tournoi'), h('th', 'Mains'), h('th', 'Erreurs'))),
-            h('tbody', r.tournaments.map((t) => h('tr', h('td.mono', t.date ? fmt(new Date(t.date).getTime()) : '–'), h('td', t.name), h('td.mono', t.n), h('td.mono' + (t.mistakes ? '.neg' : ''), t.mistakes))))),
-        ] : null,
-        h('p.small.tip', m && ['notyet', 'progress'].includes(r.status) ? m.tip : note))));
+      h('div',
+        h('h2.v-title', p.name, h('span.status-pill.' + t.tone, t.label)),
+        h('p.small.muted', t.desc)),
+      h('div.v-facts.small',
+        h('div', h('strong', plural(p.n, 'main', 'mains')), ` jouées ensemble · ${plural(p.tours, 'tournoi', 'tournois')}`),
+        h('div', `${plural(p.hu, 'pot', 'pots')} en tête-à-tête après le préflop · `, h('strong.' + (p.net >= 0 ? 'pos' : 'neg'), `${p.net >= 0 ? '+' : ''}${p.net.toFixed(1).replace('.', ',')} bb pour toi`)),
+        h('div', `${plural(p.sd.length, 'main montrée', 'mains montrées')} à l'abattage`),
+        p.last ? h('div.muted', `Dernière rencontre : ${fmt(new Date(p.last).getTime())}`) : null)),
+    p.n < 20 ? h('p.small.warn-note', 'Moins de 20 mains avec ce joueur : ses chiffres peuvent encore beaucoup bouger. Les stats grisées ont trop peu d\'occasions pour être fiables.') : null,
+    h('div.v-cols',
+      h('section.v-block',
+        h('div.panel-title', 'Ce qu\'il faut retenir'),
+        p.reads.length ? h('ul.v-reads', p.reads.map((r) => h('li.v-read.t-' + r.tone, h('span.v-ico', { 'aria-hidden': 'true' }, toneIcon[r.tone]), h('div', r.text, r.ex ? h('div.small.muted.v-ex', 'Ex : ', exampleText(r.ex)) : null))))
+          : h('p.small.muted', 'Pas encore de tendance nette : il faut plus de mains ou d\'abattages.')),
+      h('section.v-block',
+        h('div.panel-title', 'Comment le jouer'),
+        p.tips.length ? h('ul.v-tips', p.tips.map((x) => h('li.tip.small', x))) : h('p.small.muted', 'Joue ta stratégie normale en attendant d\'en savoir plus.'))),
+    h('div.panel-title', 'Préflop'),
+    h('div.hud-grid', VSTATS.preflop.map((d) => vstatTile(p, d))),
+    h('div.panel-title', 'Après le flop'),
+    h('div.hud-grid', VSTATS.postflop.map((d) => vstatTile(p, d))),
+    h('p.small.muted', 'Vert = dans la norme d\'un joueur solide, jaune = un peu en dehors, rouge = très en dehors. Survole une stat pour son explication.'),
+    h('div.panel-title', `Mains montrées à l'abattage (${sd.length})`),
+    sd.length ? h('div.table-wrap', h('table.data.compact.v-sd',
+      h('thead', h('tr', h('th', 'Date'), h('th', 'Ses cartes'), h('th', 'Board'), h('th', 'Sa main'), ...STREETS.map((s) => h('th', s)), h('th', 'Résultat'))),
+      h('tbody', sd.map((s) => h('tr',
+        h('td.mono.small', s.at ? fmt(new Date(s.at).getTime()) : '–'),
+        h('td', cardsEl(s.c)), h('td', s.b ? cardsEl(s.b) : h('span.muted', '–')),
+        h('td.small', h('span.v-made.lvl-' + (MADE_LEVEL[s.m] ?? 0), s.m ? MADE_TEXT[s.m] : 'Préflop')),
+        h('td.small', s.l[0] || '–'), ...[1, 2, 3].map((k) => h('td.small', s.l[k] ? lineText(s.l[k]) : h('span.muted', '–'))),
+        h('td.small' + (s.w ? '.pos' : '.neg'), s.w ? 'Gagné' : 'Perdu')))))) : h('p.small.muted', 'Il n\'a encore montré aucune main contre la table.'));
 }
 
 // ---------- Stats: the last 3 play sessions ----------
