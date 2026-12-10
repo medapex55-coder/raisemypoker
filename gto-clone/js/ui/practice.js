@@ -212,7 +212,10 @@ function endSession(quiet = false) {
     celebrate({ badges: recordSession(s) });
   }
   if (P.program) {
-    if (s?.decisionsCount && P.program.slotId) markSlotDone(P.program.slotId, { sessionId: s.id, at: new Date().toISOString(), decisions: s.decisionsCount, score: s.scoreSum / s.decisionsCount });
+    if (s?.decisionsCount && P.program.slotId) {
+      const played = Math.max(5, Math.round((Date.now() - new Date(s.startedAt).getTime()) / 300e3) * 5); // minutes, by 5
+      markSlotDone(P.program.slotId, { sessionId: s.id, at: new Date().toISOString(), decisions: s.decisionsCount, score: s.scoreSum / s.decisionsCount, minutes: played }, { add: true });
+    }
     P.cfg = { ...P.cfg, drill: P.program.prevDrill };
     P.program = null;
   }

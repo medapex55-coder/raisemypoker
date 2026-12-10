@@ -6,7 +6,7 @@ import { evalHand, classify } from './engine/evaluator.js';
 import { rangeEquity, weightedMean } from './engine/equity.js';
 import { levelOf, streakOf } from './data/progress.js';
 import { playSessions, abi } from './data/playsessions.js';
-import { planSlots, overlaps } from './data/program.js';
+import { planSlots, overlaps, maxMinutes, weekStart, weekHours, weeksHistory, fmtHours } from './data/program.js';
 import { initialState, applyAction, legalActions, foldTo, dealBoard, replay, POS, alive, isIP, stateKey, pot, remaining } from './engine/game.js';
 import { solve, createSolver } from './engine/solver.js';
 import { createParallelSolver } from './engine/solver-parallel.js';
@@ -1266,15 +1266,35 @@ await test('U36', 'programme: slots take the most urgent spots in time order; ra
   const spots = ['a', 'b', 'c', 'd', 'e'].map((key) => ({ key }));
   const at = (d, h) => `2026-11-${String(d).padStart(2, '0')}T${String(h).padStart(2, '0')}:00`;
   const now = new Date(at(2, 12)).getTime();
+  const tr = { type: 'train' };
   const slots = [
-    { id: 'late', start: at(4, 18), hours: 2 }, { id: 'soon', start: at(3, 18), hours: 1 },
-    { id: 'rand', start: at(5, 18), hours: 1, random: true }, { id: 'old', start: at(1, 18), hours: 1 }, { id: 'done', start: at(6, 18), hours: 1, done: {} },
+    { id: 'late', start: at(4, 18), minutes: 120, ...tr }, { id: 'soon', start: at(3, 18), minutes: 60, ...tr },
+    { id: 'rand', start: at(5, 18), minutes: 60, random: true, ...tr }, { id: 'old', start: at(1, 18), minutes: 60, ...tr }, { id: 'done', start: at(6, 18), minutes: 60, done: {}, ...tr },
+    { id: 'grind', start: at(3, 20), minutes: 180, type: 'grind' },
   ];
   const p = planSlots(slots, spots, now);
   const keys = (id) => (p.get(id) || []).map((s) => s.key).join('');
   assert(keys('soon') === 'ab' && keys('late') === 'cdea' && keys('rand') === 'abcde', `${keys('soon')} ${keys('late')} ${keys('rand')}`);
-  assert(!p.has('old') && !p.has('done'), 'past and done slots are not planned');
-  assert(overlaps(slots, new Date(at(4, 19)).getTime(), 1) && !overlaps(slots, new Date(at(4, 20)).getTime(), 1), 'overlap check');
+  assert(!p.has('old') && !p.has('done') && !p.has('grind'), 'past, done and non-training slots are not planned');
+  assert(overlaps(slots, new Date(at(4, 19)).getTime(), 60) && !overlaps(slots, new Date(at(4, 20)).getTime(), 60), 'overlap check');
+  assert(overlaps(slots, new Date(`2026-11-04T17:30`).getTime(), 60) && !overlaps(slots, new Date(`2026-11-04T17:30`).getTime(), 30), 'half-hour overlap');
+  assert(maxMinutes(slots, new Date(at(3, 19)).getTime()) === 60 && maxMinutes(slots, new Date(at(3, 23)).getTime()) === 60, 'longest slot: up to the next slot or midnight');
+});
+await test('U53', 'programme: worked hours count validated slots, per type and per Monday–Sunday week', () => {
+  const slots = [
+    { id: 'a', start: '2026-12-07T20:00', minutes: 180, type: 'grind', done: { minutes: 150 } }, // Monday
+    { id: 'b', start: '2026-12-09T14:00', minutes: 60, type: 'study', done: {} }, // done without minutes: planned length
+    { id: 'c', start: '2026-12-13T21:30', minutes: 90, type: 'grind', done: null }, // Sunday, not validated
+    { id: 'd', start: '2026-12-14T10:00', minutes: 60, type: 'grind', done: { minutes: 60 } }, // next Monday
+  ];
+  const w = weekStart(new Date('2026-12-10T12:00').getTime());
+  assert(w.getDay() === 1 && w.getDate() === 7 && w.getHours() === 0, `week starts Monday 7 (${w})`);
+  const { by, total } = weekHours(slots, w);
+  assert(total.done === 210 && total.planned === 330, `total ${total.done}/${total.planned}`);
+  assert(by.grind.done === 150 && by.grind.planned === 270 && by.study.done === 60, JSON.stringify(by));
+  const hist = weeksHistory(slots, weekStart(w, 1), 3);
+  assert(hist.map((x) => x.total.done).join(',') === '0,210,60', hist.map((x) => x.total.done).join(','));
+  assert(fmtHours(210) === '3h30' && fmtHours(60) === '1h' && fmtHours(15) === '0h15', 'hours label');
 });
 
 // ---------- flows in the real app ----------
@@ -1654,7 +1674,8 @@ await test('F17-H1', 'programme: book a slot, launch it on a spot, the slot is m
   const free = await waitFor(() => doc().querySelector('.cal-cell.free'));
   free.click();
   const dlg = await waitFor(() => doc().querySelector('.modal'));
-  [...dlg.querySelectorAll('button')].find((b) => b.textContent === 'Réserver').click();
+  [...dlg.querySelectorAll('.type-pick')].find((b) => /Entraînement/.test(b.textContent)).click();
+  [...doc().querySelectorAll('.modal button')].find((b) => b.textContent === 'Planifier').click();
   await waitFor(() => doc().querySelector('.cal-slot'));
   // No imported data in the test profile: launch the slot on a hand-made spot.
   const store = await frame.contentWindow.eval(`import('${new URL('js/store.js', frame.contentWindow.location.href).href}')`);
@@ -1670,7 +1691,27 @@ await test('F17-H1', 'programme: book a slot, launch it on a spot, the slot is m
   byRole('button', 'Terminer la session').click();
   await sleep(200);
   assert(store.getSlots()[0].done?.decisions === 1, 'slot done');
+  assert(store.getSlots()[0].done?.minutes >= 5, 'training time counted');
   store.saveSlots([]);
+});
+await test('F17-H2', 'programme: a past grind slot is validated in one click and counts in the week\'s hours', async () => {
+  const mod = (path) => frame.contentWindow.eval(`import('${new URL(path, frame.contentWindow.location.href).href}')`);
+  let store = await mod('js/store.js');
+  const d = new Date(Date.now() - 4 * 3600e3);
+  const p = (n) => String(n).padStart(2, '0');
+  // Earlier today (or late yesterday): still this week unless today is Monday before 4am.
+  store.saveSlots([{ id: 'g1', start: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:00`, minutes: 90, type: 'grind', title: 'Session test', done: null }]);
+  store.saveGoals({ total: 20 });
+  await load('#/program');
+  store = await mod('js/store.js'); // the reloaded page's own store
+  const fait = await waitFor(() => byRole('button', 'Valider Session test'));
+  const thisWeek = new Date(store.getSlots()[0].start) >= (await mod('js/data/program.js')).weekStart();
+  fait.click();
+  await sleep(100);
+  assert(store.getSlots()[0].done?.minutes === 90, 'validated with the planned length');
+  if (thisWeek) assert(doc().querySelector('.big-hours').textContent === '1h30', doc().querySelector('.big-hours').textContent);
+  assert(/objectif 20h/.test(doc().querySelector('.week-sum').textContent), 'weekly goal shown');
+  store.saveSlots([]); store.saveGoals({});
 });
 await test('F18-H1', 'leakfinder: « Étudier » on a red spot opens it in Practice, ready to start', async () => {
   // Three hands where the hero folds AA first in on the BTN: a clear weak spot.

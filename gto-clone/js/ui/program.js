@@ -1,32 +1,31 @@
-// Programme: book 1h or 2h training slots in a weekly calendar. Each slot is
-// filled with the spots to fix from Leakfinder (most urgent first) or, when
-// "random" is ticked, with all of them in random order. A slot launches a
-// Practice session on those spots.
+// Programme: plan the work week. Slots of any length (by 30 minutes) are booked
+// in a Monday–Sunday calendar, each with a type (grind, Leakfinder training,
+// study, or a custom category). A slot counts as worked once validated; the
+// week shows worked vs planned hours per type against weekly goals, with the
+// last weeks' history. Training slots are filled with Leakfinder's spots to fix
+// and launch a Practice session.
 import { h, mount, pct, modal } from './dom.js';
-import { Segmented } from './components.js';
-import { getSlots } from '../store.js';
-import { spotsToFix, trainingDecisions, planSlots, addSlot, removeSlot, overlaps, slotStart, slotEnd, SPOT_MINUTES } from '../data/program.js';
+import { getSlots, getCategories, saveCategories, getGoals, saveGoals, uid } from '../store.js';
+import {
+  spotsToFix, trainingDecisions, planSlots, addSlot, updateSlot, removeSlot, markSlotDone, unmarkSlot, overlaps, maxMinutes,
+  slotStart, slotEnd, doneMinutes, weekStart, weekHours, weeksHistory, fmtHours, allTypes, typeOf, BUILTIN_TYPES, CUSTOM_COLORS, SPOT_MINUTES, STEP, DAY,
+} from '../data/program.js';
 import { prepareSpots } from '../data/leaks.js';
 import { startProgram } from './practice.js';
 
-const DAY = 86400e3;
+const ROW = 18; // px per half hour
 const ui = { week: 0 }; // weeks from the current one
 let root = null;
 let spots = null; // spots to fix, computed once per visit (the analysis takes a moment)
 
 const pad = (n) => String(n).padStart(2, '0');
-const localKey = (d, hour) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(hour)}:00`;
+const localKey = (d, min) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(Math.floor(min / 60))}:${pad(min % 60)}`;
 const dayLabel = (d) => d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
 const timeLabel = (t) => new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 const whenLabel = (s) => `${dayLabel(new Date(slotStart(s)))} · ${timeLabel(slotStart(s))} → ${timeLabel(slotEnd(s))}`;
-
-// The calendar shows 7 days from today (then the next 7, and so on).
-function firstDay(offset) {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  d.setDate(d.getDate() + offset * 7);
-  return d;
-}
+const dateLong = (d) => d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' });
+const slotName = (s) => s.title || typeOf(s.type).name;
+const swatch = (t) => h('span.swatch', { style: { '--c': t.color }, 'aria-hidden': 'true' });
 
 export async function renderProgram(el) {
   root = el;
@@ -48,124 +47,308 @@ function render() {
   const slots = getSlots();
   const plan = planSlots(slots, spots);
   const now = Date.now();
+  const start = weekStart(now, ui.week);
   const upcoming = slots.filter((s) => !s.done && slotEnd(s) > now).sort((a, b) => slotStart(a) - slotStart(b));
-  const past = slots.filter((s) => s.done || slotEnd(s) <= now).sort((a, b) => slotStart(b) - slotStart(a));
+  const toValidate = slots.filter((s) => !s.done && slotStart(s) <= now).sort((a, b) => slotStart(b) - slotStart(a));
+  const hasTrain = slots.some((s) => s.type === 'train' && !s.done && slotEnd(s) > now);
   mount(root, h('div.program-page',
-    h('div.setup-head', h('h1', 'Programme'),
-      h('p.muted', `Réserve des créneaux d'une ou deux heures. Chaque créneau est rempli tout seul avec tes spots à corriger de Leakfinder, du plus urgent au moins urgent (un spot par ${SPOT_MINUTES} minutes), ou avec tous ces spots au hasard si tu coches l'option.`)),
-    spots.length ? null : h('div.panel.warn',
-      h('strong', 'Aucun spot à corriger pour l\'instant'),
-      h('p.small', 'Le programme se remplit avec les points faibles de Leakfinder. Importe tes tournois avec leurs historiques de mains dans Mes données : tes créneaux se rempliront dès qu\'un point faible apparaît.'),
-      h('div.row.gap', h('a.btn.secondary.sm', { href: '#/data' }, 'Mes données'), h('a.btn.ghost.sm', { href: '#/leaks' }, 'Leakfinder'))),
-    calendar(slots, plan),
+    h('div.setup-head.row.between',
+      h('div', h('h1', 'Programme'),
+        h('p.muted', 'Planifie tes semaines : grind, entraînement, étude et le reste. Clique sur le calendrier pour poser un créneau, valide-le une fois fait : tes heures travaillées se comptent toutes seules.')),
+      h('div.row.gap',
+        h('button.btn.secondary.sm', { type: 'button', on: { click: goalsDialog } }, '🎯 Objectifs'),
+        h('button.btn.secondary.sm', { type: 'button', on: { click: categoriesDialog } }, '🏷️ Catégories'))),
+    weekSummary(slots, start),
+    calendar(slots, plan, start),
     h('div.two-col',
+      h('section.panel', h('div.panel-title', `À valider (${toValidate.length})`),
+        toValidate.length ? h('ul.slot-list', toValidate.slice(0, 12).map((s) => validateCard(s))) : h('p.small.muted', 'Rien à valider : tous tes créneaux passés sont comptés.')),
       h('section.panel', h('div.panel-title', 'Prochains créneaux'),
-        upcoming.length ? h('ul.slot-list', upcoming.map((s) => slotCard(s, plan.get(s.id) || []))) : h('p.small.muted', 'Aucun créneau réservé. Clique sur une heure libre du calendrier.')),
-      h('section.panel', h('div.panel-title', `Spots à corriger (${spots.length})`),
-        spots.length ? h('ol.fix-list', spots.map((sp, i) => h('li',
-          h('div.row.between', h('strong', sp.title), urgencyTag(i, spots.length)),
-          h('div.small.muted', sp.metric ? `${sp.metric.label} : toi ${pct(sp.metric.you, 0)}, cible ${pct(sp.metric.target, 0)}` : sp.story),
-          h('div.small.muted', `${sp.n} mains · score ${pct(sp.avg, 0)} · ${sp.mistakes} erreurs`)))) : h('p.small.muted', 'Rien pour l\'instant.'))),
-    past.length ? h('section.panel', h('div.panel-title', 'Créneaux passés'),
-      h('ul.slot-list', past.slice(0, 10).map((s) => h('li.slot-card.past',
-        h('div', h('strong', whenLabel(s)), h('div.small.muted', s.done ? `Fait : ${s.done.decisions} décisions, score ${pct(s.done.score, 0)}` : 'Pas joué')),
-        h('button.icon-btn', { type: 'button', 'aria-label': 'Supprimer le créneau', on: { click: () => { removeSlot(s.id); render(); } } }, '✕'))))) : null));
+        upcoming.length ? h('ul.slot-list', upcoming.slice(0, 8).map((s) => slotCard(s, plan.get(s.id) || []))) : h('p.small.muted', 'Aucun créneau prévu. Clique sur une case libre du calendrier.'))),
+    history(slots, start),
+    spotsPanel(hasTrain)));
   const body = root.querySelector('.cal-body');
-  if (body) body.scrollTop = ui.scroll ?? 15 * 36; // evening hours in view; kept across re-renders
+  if (body) body.scrollTop = ui.scroll ?? 14 * 2 * ROW; // afternoon and evening in view; kept across re-renders
   body?.addEventListener('scroll', () => { ui.scroll = body.scrollTop; });
 }
 
-function calendar(slots, plan) {
-  const start = firstDay(ui.week);
-  const days = [...Array(7)].map((_, i) => new Date(start.getTime() + i * DAY + 2 * 3600e3)).map((d) => { d.setHours(0, 0, 0, 0); return d; });
+// ---------- week summary: worked vs planned vs goal ----------
+function weekSummary(slots, start) {
+  const { by, total } = weekHours(slots, start);
+  const goals = getGoals();
+  const known = allTypes();
+  const types = known.filter((t) => by[t.id] || goals[t.id]);
+  const other = Object.keys(by).filter((id) => !known.some((t) => t.id === id)); // deleted categories
+  const rows = [...types, ...(other.length ? [typeOf('other')] : [])].map((t) => {
+    const r = t.id === 'other' ? other.reduce((a, id) => ({ planned: a.planned + by[id].planned, done: a.done + by[id].done }), { planned: 0, done: 0 }) : by[t.id] || { planned: 0, done: 0 };
+    return hoursRow(t, r, (goals[t.id] || 0) * 60);
+  });
+  const goalTotal = (goals.total || 0) * 60;
+  const end = new Date(start); end.setDate(start.getDate() + 6);
+  return h('section.panel.week-sum',
+    h('div.row.between.wrap',
+      h('div.panel-title', `Semaine du ${dateLong(start)} au ${dateLong(end)}`),
+      h('div.week-nav', weekNav())),
+    h('div.week-total',
+      h('div', h('div.stat-label', 'Heures travaillées'), h('div.big-hours', fmtHours(total.done)),
+        h('div.small.muted', `sur ${fmtHours(total.planned)} prévues${goalTotal ? ` · objectif ${fmtHours(goalTotal)}` : ''}`)),
+      h('div.grow', bar(total.done, total.planned, goalTotal, 'var(--accent)'),
+        goalTotal ? h('div.small.muted', total.done >= goalTotal ? '✓ Objectif de la semaine atteint' : `Encore ${fmtHours(goalTotal - total.done)} pour l'objectif`) : h('div.small.muted', 'Fixe un objectif d\'heures avec le bouton Objectifs.'))),
+    rows.length ? h('div.hours-rows', rows) : h('p.small.muted', 'Aucun créneau cette semaine.'));
+}
+
+function hoursRow(t, r, goal) {
+  return h('div.hours-row',
+    h('div.hours-name', swatch(t), h('span', t.name)),
+    bar(r.done, r.planned, goal, t.color),
+    h('div.hours-val', h('strong', fmtHours(r.done)), h('span.muted', ` / ${fmtHours(r.planned)} prévu${goal ? ` · obj. ${fmtHours(goal)}` : ''}`)));
+}
+
+// Worked (solid) and planned (faint) on one track; the goal is a tick.
+function bar(done, planned, goal, color) {
+  const scale = Math.max(goal, planned, done, 1);
+  const w = (x) => `${Math.min(100, (x / scale) * 100)}%`;
+  return h('div.hbar', { style: { '--c': color }, role: 'img', 'aria-label': `${fmtHours(done)} faites sur ${fmtHours(planned)} prévues${goal ? `, objectif ${fmtHours(goal)}` : ''}` },
+    h('span.hbar-plan', { style: { width: w(planned) } }),
+    h('span.hbar-done', { style: { width: w(done) } }),
+    goal ? h('span.hbar-goal', { style: { left: w(goal) } }) : null);
+}
+
+function weekNav() {
+  return [
+    h('button.btn.ghost.sm', { type: 'button', 'aria-label': 'Semaine précédente', on: { click: () => { ui.week--; render(); } } }, '◀'),
+    ui.week ? h('button.btn.ghost.sm', { type: 'button', on: { click: () => { ui.week = 0; render(); } } }, 'Cette semaine') : null,
+    h('button.btn.ghost.sm', { type: 'button', 'aria-label': 'Semaine suivante', on: { click: () => { ui.week++; render(); } } }, '▶'),
+  ];
+}
+
+// ---------- calendar ----------
+function calendar(slots, plan, start) {
+  const days = [...Array(7)].map((_, i) => { const d = new Date(start); d.setDate(start.getDate() + i); return d; });
   const now = Date.now();
   const cells = [h('div.cal-corner')];
   days.forEach((d, col) => {
     cells.push(h('div.cal-day' + (d.toDateString() === new Date().toDateString() ? '.today' : ''), { style: { gridColumn: col + 2, gridRow: 1 } }, dayLabel(d)));
-    for (let hr = 0; hr < 24; hr++) {
-      const key = localKey(d, hr);
+    for (let r = 0; r < 48; r++) {
+      const key = localKey(d, r * STEP);
       const t = new Date(key).getTime();
-      const busy = overlaps(slots, t, 1);
-      const pastCell = t + 3600e3 <= now;
+      const busy = overlaps(slots, t, STEP);
+      const pastCell = t + STEP * 60e3 <= now;
+      const cls = '.cal-cell' + (r % 2 ? '.half' : '');
       cells.push(busy || pastCell
-        ? h('div.cal-cell' + (pastCell ? '.past' : ''), { style: { gridColumn: col + 2, gridRow: hr + 2 } })
-        : h('button.cal-cell.free', {
-          type: 'button', style: { gridColumn: col + 2, gridRow: hr + 2 }, 'aria-label': `Réserver ${dayLabel(d)} à ${hr}h`,
-          on: { click: () => bookDialog(key) },
+        ? h('div' + cls + (pastCell ? '.past' : ''), { style: { gridColumn: col + 2, gridRow: r + 2 } })
+        : h('button' + cls + '.free', {
+          type: 'button', style: { gridColumn: col + 2, gridRow: r + 2 }, 'aria-label': `Planifier ${dayLabel(d)} à ${timeLabel(t)}`,
+          on: { click: () => slotDialog(null, key) },
         }));
     }
   });
-  for (let hr = 0; hr < 24; hr++) cells.push(h('div.cal-hour', { style: { gridColumn: 1, gridRow: hr + 2 } }, `${pad(hr)}:00`));
+  for (let hr = 0; hr < 24; hr++) cells.push(h('div.cal-hour', { style: { gridColumn: 1, gridRow: `${hr * 2 + 2} / span 2` } }, `${pad(hr)}:00`));
   for (const s of slots) {
     const t = slotStart(s);
     const col = days.findIndex((d) => d.toDateString() === new Date(t).toDateString());
-    if (col < 0 || col > 6) continue;
-    const hr = new Date(t).getHours();
+    if (col < 0) continue;
+    const st = new Date(t);
+    const row = st.getHours() * 2 + Math.floor(st.getMinutes() / STEP);
+    const span = Math.max(1, Math.min(Math.round(s.minutes / STEP), 48 - row));
+    const ty = typeOf(s.type);
     const list = plan.get(s.id) || [];
     const state = s.done ? '.done' : slotEnd(s) <= now ? '.missed' : t <= now ? '.live' : '';
-    cells.push(h('button.cal-slot' + state, {
-      type: 'button', style: { gridColumn: col + 2, gridRow: `${hr + 2} / span ${Math.min(s.hours, 24 - hr)}` },
-      'aria-label': `Créneau ${whenLabel(s)}`, on: { click: () => slotDialog(s, list) },
-    }, h('strong', `${timeLabel(t)} · ${s.hours}h`),
-    h('span.small', s.done ? 'Fait' : s.random ? 'Aléatoire' : list.length ? list.map((x) => x.title.split(' · ')[0]).join(', ') : 'À remplir')));
+    const sub = s.done ? `✓ ${fmtHours(doneMinutes(s))} faites` : slotEnd(s) <= now ? 'À valider'
+      : s.type === 'train' ? (s.random ? 'Aléatoire' : list.length ? list.map((x) => x.title.split(' · ')[0]).join(', ') : 'À remplir') : ty.name;
+    cells.push(h('button.cal-slot' + state + (span < 2 ? '.tiny' : ''), {
+      type: 'button', style: { gridColumn: col + 2, gridRow: `${row + 2} / span ${span}`, '--c': ty.color },
+      'aria-label': `${slotName(s)}, ${whenLabel(s)}${s.done ? ', fait' : ''}`, on: { click: () => slotDialog(s) },
+    }, h('strong', `${ty.icon} ${slotName(s)}`), span >= 2 ? h('span.small', `${timeLabel(t)} · ${fmtHours(s.minutes)} · ${sub}`) : null));
   }
-  const end = new Date(start.getTime() + 6 * DAY);
   return h('section.panel.cal',
     h('div.row.between.cal-head',
-      h('button.btn.ghost.sm', { type: 'button', 'aria-label': '7 jours précédents', on: { click: () => { ui.week--; render(); } } }, '◀'),
-      h('strong', `Du ${start.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })} au ${end.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}`),
-      h('div.row.gap',
-        ui.week ? h('button.btn.ghost.sm', { type: 'button', on: { click: () => { ui.week = 0; render(); } } }, 'Aujourd\'hui') : null,
-        h('button.btn.ghost.sm', { type: 'button', 'aria-label': '7 jours suivants', on: { click: () => { ui.week++; render(); } } }, '▶'))),
+      h('div.cal-legend', allTypes().map((t) => h('span.type-key', swatch(t), t.name))),
+      h('div.week-nav', weekNav())),
     h('div.cal-body', h('div.cal-grid', cells)));
 }
 
+// ---------- lists ----------
 function slotCard(s, list) {
   const live = slotStart(s) <= Date.now();
+  const ty = typeOf(s.type);
+  const train = s.type === 'train';
   return h('li.slot-card' + (live ? '.live' : ''),
     h('div.grow',
-      h('div.row.gap', h('strong', whenLabel(s)), live ? h('span.badge.pos', 'En cours') : null, s.random ? h('span.pill', 'Aléatoire') : null),
-      h('div.small.muted', list.length ? list.map((x) => x.title).join(' · ') : 'Pas encore de spot à corriger.')),
-    h('button.btn.primary.sm', { type: 'button', disabled: !list.length, on: { click: () => launch(s, list) } }, 'Lancer'));
+      h('div.row.gap', swatch(ty), h('strong', slotName(s)), live ? h('span.badge.pos', 'En cours') : null, s.random ? h('span.pill', 'Aléatoire') : null),
+      h('div.small.muted', `${whenLabel(s)} · ${fmtHours(s.minutes)}`),
+      train ? h('div.small.muted', list.length ? list.map((x) => x.title).join(' · ') : 'Pas encore de spot à corriger.') : s.note ? h('div.small.muted', s.note) : null),
+    train
+      ? h('button.btn.primary.sm', { type: 'button', disabled: !list.length, on: { click: () => launch(s, list) } }, 'Lancer')
+      : h('button.btn.ghost.sm', { type: 'button', on: { click: () => slotDialog(s) } }, 'Modifier'));
 }
 
+function validateCard(s) {
+  const ty = typeOf(s.type);
+  return h('li.slot-card',
+    h('div.grow',
+      h('div.row.gap', swatch(ty), h('strong', slotName(s))),
+      h('div.small.muted', `${whenLabel(s)} · ${fmtHours(s.minutes)} prévues`)),
+    h('button.btn.primary.sm', { type: 'button', 'aria-label': `Valider ${slotName(s)} (${fmtHours(s.minutes)})`, on: { click: () => { markSlotDone(s.id, { minutes: s.minutes }); render(); } } }, '✓ Fait'),
+    h('button.btn.ghost.sm', { type: 'button', on: { click: () => slotDialog(s) } }, 'Ajuster'));
+}
+
+function spotsPanel(open) {
+  return h('details.panel.spots-panel', { open },
+    h('summary.panel-title', `Spots à corriger pour tes entraînements (${spots.length})`),
+    spots.length ? h('ol.fix-list', spots.map((sp, i) => h('li',
+      h('div.row.between', h('strong', sp.title), urgencyTag(i, spots.length)),
+      h('div.small.muted', sp.metric ? `${sp.metric.label} : toi ${pct(sp.metric.you, 0)}, cible ${pct(sp.metric.target, 0)}` : sp.story),
+      h('div.small.muted', `${sp.n} mains · score ${pct(sp.avg, 0)} · ${sp.mistakes} erreurs`))))
+      : h('div',
+        h('p.small.muted', 'Les créneaux Entraînement se remplissent avec les points faibles de Leakfinder. Importe tes tournois avec leurs historiques de mains dans Mes données : ils se rempliront dès qu\'un point faible apparaît.'),
+        h('div.row.gap', h('a.btn.secondary.sm', { href: '#/data' }, 'Mes données'), h('a.btn.ghost.sm', { href: '#/leaks' }, 'Leakfinder'))));
+}
+
+// ---------- history: worked hours per week, stacked by type ----------
+function history(slots, start) {
+  const weeks = weeksHistory(slots, start, 12);
+  const types = allTypes();
+  const ids = new Set(weeks.flatMap((w) => Object.keys(w.by).filter((id) => w.by[id].done)));
+  const shown = [...types.filter((t) => ids.has(t.id)), ...([...ids].some((id) => !types.some((t) => t.id === id)) ? [typeOf('other')] : [])];
+  const minutesOf = (w, t) => (t.id === 'other'
+    ? Object.entries(w.by).filter(([id]) => !types.some((x) => x.id === id)).reduce((a, [, r]) => a + r.done, 0)
+    : w.by[t.id]?.done || 0);
+  const goal = (getGoals().total || 0) * 60;
+  const max = Math.max(goal, ...weeks.map((w) => w.total.done), 60);
+  const worked = weeks.filter((w) => w.total.done).map((w) => w.total.done);
+  return h('section.panel.history',
+    h('div.row.between.wrap', h('div.panel-title', 'Heures travaillées, 12 dernières semaines'),
+      worked.length ? h('div.small.muted', `Moyenne : ${fmtHours(worked.reduce((a, b) => a + b, 0) / worked.length)} par semaine travaillée`) : null),
+    h('div.hist',
+      goal ? h('div.hist-goal', { style: { '--g': goal / max } }, h('span', `objectif ${fmtHours(goal)}`)) : null,
+      weeks.map((w) => {
+        const tip = [`Semaine du ${dateLong(w.start)}`, ...shown.filter((t) => minutesOf(w, t)).map((t) => `${t.name} : ${fmtHours(minutesOf(w, t))}`), `Total : ${fmtHours(w.total.done)} / ${fmtHours(w.total.planned)} prévues`].join('\n');
+        const sel = w.start.getTime() === start.getTime();
+        return h('button.hist-col' + (sel ? '.sel' : ''), {
+          type: 'button', title: tip, 'aria-label': tip.replace(/\n/g, ', '),
+          on: { click: () => { ui.week = Math.round((w.start - weekStart()) / (7 * DAY)); render(); } },
+        },
+        h('div.hist-area',
+          sel && w.total.done ? h('span.hist-v', fmtHours(w.total.done)) : null,
+          h('div.hist-stack', { style: { height: `${(w.total.done / max) * 100}%` } },
+            shown.slice().reverse().map((t) => (minutesOf(w, t) ? h('span', { style: { flexGrow: minutesOf(w, t), background: t.color } }) : null)))),
+        h('span.hist-x', w.start.toLocaleDateString('fr-FR', { day: 'numeric', month: 'numeric' })));
+      })),
+    shown.length ? h('div.cal-legend', shown.map((t) => h('span.type-key', swatch(t), t.name)))
+      : h('p.small.muted', 'Valide tes créneaux pour voir tes heures semaine après semaine.'));
+}
+
+// ---------- dialogs ----------
 function launch(s, list) {
   startProgram({ slotId: s.id, spots: list, random: s.random, until: slotEnd(s) });
   location.hash = '#/practice';
 }
 
-function bookDialog(key) {
-  const d = { hours: 1, random: false };
-  const t = new Date(key).getTime();
+function stepper(label, value, min, max, step, onChange) {
+  return h('div.stepper', { role: 'group', 'aria-label': label },
+    h('button.btn.ghost.sm', { type: 'button', 'aria-label': `${label} : moins`, disabled: value <= min, on: { click: () => onChange(Math.max(min, value - step)) } }, '−'),
+    h('strong', fmtHours(value)),
+    h('button.btn.ghost.sm', { type: 'button', 'aria-label': `${label} : plus`, disabled: value >= max, on: { click: () => onChange(Math.min(max, value + step)) } }, '+'));
+}
+
+// New slot (s = null, at `key`) or an existing one: type, title, length,
+// and for a slot that has started, the time really worked.
+function slotDialog(s, key) {
+  const isNew = !s;
+  const t = isNew ? new Date(key).getTime() : slotStart(s);
+  const d = isNew
+    ? { type: ui.lastType || 'grind', title: '', note: '', minutes: 0, random: false }
+    : { type: s.type, title: s.title || '', note: s.note || '', minutes: s.minutes, random: !!s.random };
+  const max = maxMinutes(getSlots(), t, s?.id);
+  if (isNew) d.minutes = Math.min(max, d.type === 'grind' ? 180 : 60);
+  const started = t <= Date.now();
+  let worked = s?.done ? doneMinutes(s) : s?.minutes || 0;
   const body = h('div.book');
-  const dlg = modal(`Réserver ${dayLabel(new Date(t))} à ${timeLabel(t)}`, body);
+  const dlg = modal(isNew ? `Planifier ${dayLabel(new Date(t))} à ${timeLabel(t)}` : whenLabel(s), body);
+  const save = () => {
+    const patch = { type: d.type, title: d.title.trim(), note: d.note.trim(), minutes: d.minutes, random: d.random };
+    if (isNew) { ui.lastType = d.type; addSlot({ start: key, ...patch }); } else updateSlot(s.id, patch);
+  };
   const draw = () => {
-    const slots = getSlots();
-    const twoFree = !overlaps(slots, t, 2) && new Date(t).getHours() < 23;
-    if (!twoFree) d.hours = 1;
-    const preview = planSlots([...slots, { id: 'new', start: key, hours: d.hours, random: d.random, done: null }], spots).get('new') || [];
-    body.replaceChildren(
-      h('div.field', h('div.field-label', 'Durée'),
-        Segmented('Durée', [{ value: 1, label: '1 heure' }, ...(twoFree ? [{ value: 2, label: '2 heures' }] : [])], d.hours, (v) => { d.hours = v; draw(); })),
-      h('label.check', h('input', { type: 'checkbox', checked: d.random, on: { change: (e) => { d.random = e.target.checked; draw(); } } }),
-        ' M\'entraîner sur tous les spots à corriger, au hasard'),
-      h('div.panel-title', d.random ? 'Tous tes spots à corriger, mélangés' : 'Spots prévus, du plus urgent au moins urgent'),
-      preview.length ? h('ol.small', preview.map((x) => h('li', x.title))) : h('p.small.muted', 'Aucun spot à corriger pour l\'instant : le créneau se remplira quand Leakfinder en trouvera.'),
-      h('div.row.end.gap',
+    const train = d.type === 'train';
+    const cur = s && getSlots().find((x) => x.id === s.id);
+    const preview = train ? planSlots([...getSlots().filter((x) => x.id !== s?.id), { id: 'new', start: isNew ? key : s.start, minutes: d.minutes, type: 'train', random: d.random, done: null }], spots).get('new') || [] : [];
+    mount(body, 
+      h('div.field', h('div.field-label', 'Type'),
+        h('div.type-picks', { role: 'radiogroup', 'aria-label': 'Type' }, allTypes().map((ty) => h('button.type-pick' + (ty.id === d.type ? '.on' : ''), {
+          type: 'button', role: 'radio', 'aria-checked': String(ty.id === d.type), style: { '--c': ty.color },
+          on: { click: () => { d.type = ty.id; draw(); } },
+        }, swatch(ty), `${ty.icon} ${ty.name}`)))),
+      h('div.field', h('label.field-label', { for: 'slot-title' }, 'Titre'),
+        h('input.text#slot-title', { value: d.title, placeholder: train ? 'Entraînement' : d.type === 'grind' ? 'ex. Session MTT, 6 tables' : 'Optionnel', maxLength: 60, on: { input: (e) => { d.title = e.target.value; } } })),
+      h('div.field', h('div.field-label', 'Durée prévue'),
+        h('div.row.gap', stepper('Durée prévue', d.minutes, STEP, max, STEP, (v) => { d.minutes = v; draw(); }),
+          h('span.small.muted', `${timeLabel(t)} → ${timeLabel(t + d.minutes * 60e3)}`))),
+      train ? null : h('div.field', h('label.field-label', { for: 'slot-note' }, 'Note'),
+        h('input.text#slot-note', { value: d.note, placeholder: 'Optionnel', maxLength: 120, on: { input: (e) => { d.note = e.target.value; } } })),
+      train ? h('label.check', h('input', { type: 'checkbox', checked: d.random, on: { change: (e) => { d.random = e.target.checked; draw(); } } }),
+        ' M\'entraîner sur tous les spots à corriger, au hasard') : null,
+      train && !cur?.done ? h('div',
+        h('div.panel-title', d.random ? 'Tous tes spots à corriger, mélangés' : `Spots prévus (un par ${SPOT_MINUTES} min), du plus urgent au moins urgent`),
+        preview.length ? h('ol.small', preview.map((x) => h('li', x.title))) : h('p.small.muted', 'Aucun spot à corriger pour l\'instant : le créneau se remplira quand Leakfinder en trouvera.')) : null,
+      !isNew && started ? h('div.validate-box',
+        h('div.panel-title', 'Temps réellement travaillé'),
+        cur?.done
+          ? h('div.row.between.wrap', h('span', `✓ Validé : ${fmtHours(doneMinutes(cur))}${cur.done.decisions ? ` · ${cur.done.decisions} décisions, score ${pct(cur.done.score, 0)}` : ''}`),
+            h('button.btn.ghost.sm', { type: 'button', on: { click: () => { unmarkSlot(s.id); render(); draw(); } } }, 'Annuler la validation'))
+          : null,
+        h('div.row.gap.wrap', stepper('Temps travaillé', worked, 0, 24 * 60, 15, (v) => { worked = v; draw(); }),
+          h('button.btn.primary.sm', { type: 'button', on: { click: () => { save(); markSlotDone(s.id, { minutes: worked }); dlg.close(); render(); } } }, cur?.done ? 'Corriger' : `Valider ${fmtHours(worked)}`))) : null,
+      h('div.row.end.gap.wrap',
+        isNew ? null : h('button.btn.ghost', { type: 'button', on: { click: () => { removeSlot(s.id); dlg.close(); render(); } } }, 'Supprimer'),
         h('button.btn.ghost', { type: 'button', on: { click: () => dlg.close() } }, 'Annuler'),
-        h('button.btn.primary', { type: 'button', on: { click: () => { addSlot({ start: key, hours: d.hours, random: d.random }); dlg.close(); render(); } } }, 'Réserver')));
+        train && !isNew && !cur?.done && slotEnd(s) > Date.now()
+          ? h('button.btn.secondary', { type: 'button', disabled: !preview.length, on: { click: () => { save(); dlg.close(); launch(getSlots().find((x) => x.id === s.id), preview); } } }, 'Lancer l\'entraînement') : null,
+        h('button.btn.primary', { type: 'button', disabled: d.minutes < STEP, on: { click: () => { save(); dlg.close(); render(); } } }, isNew ? 'Planifier' : 'Enregistrer')));
   };
   draw();
 }
 
-function slotDialog(s, list) {
-  const now = Date.now();
-  const body = h('div.book',
-    h('p', s.random ? 'Tous tes spots à corriger, dans un ordre aléatoire.' : 'Les spots les plus urgents d\'abord, 10 mains sur chacun puis le suivant.'),
-    s.done ? h('p.small.pos', `Fait : ${s.done.decisions} décisions, score ${pct(s.done.score, 0)}.`) : null,
-    list.length ? h('ol.small', list.map((x) => h('li', h('strong', x.title), h('div.muted', x.story)))) : h('p.small.muted', 'Aucun spot à corriger pour l\'instant.'),
+function goalsDialog() {
+  const g = { ...getGoals() };
+  const input = (id, label) => h('div.field', h('label.field-label', { for: 'goal-' + id }, label),
+    h('div.row.gap', h('input.text.num#goal-' + id, {
+      type: 'number', min: 0, max: 100, step: 0.5, value: g[id] || '', placeholder: '–',
+      on: { input: (e) => { const v = parseFloat(e.target.value); if (v > 0) g[id] = Math.min(100, v); else delete g[id]; } },
+    }), h('span.small.muted', 'heures / semaine')));
+  const dlg = modal('Objectifs de la semaine', h('div.book',
+    h('p.small.muted', 'Les heures que tu veux faire chaque semaine. Laisse vide pour ne pas fixer d\'objectif.'),
+    input('total', 'Total'),
+    allTypes().map((t) => input(t.id, `${t.icon} ${t.name}`)),
     h('div.row.end.gap',
-      h('button.btn.ghost', { type: 'button', on: { click: () => { removeSlot(s.id); dlg.close(); render(); } } }, 'Supprimer le créneau'),
-      !s.done && slotEnd(s) > now ? h('button.btn.primary', { type: 'button', disabled: !list.length, on: { click: () => { dlg.close(); launch(s, list); } } }, 'Lancer l\'entraînement') : null));
-  const dlg = modal(whenLabel(s), body);
+      h('button.btn.ghost', { type: 'button', on: { click: () => dlg.close() } }, 'Annuler'),
+      h('button.btn.primary', { type: 'button', on: { click: () => { saveGoals(g); dlg.close(); render(); } } }, 'Enregistrer'))));
+}
+
+function categoriesDialog() {
+  const cats = getCategories().map((c) => ({ ...c }));
+  const body = h('div.book');
+  const dlg = modal('Catégories', body);
+  const nextColor = () => CUSTOM_COLORS.find((c) => !cats.some((x) => x.color === c)) || CUSTOM_COLORS[cats.length % CUSTOM_COLORS.length];
+  const draw = () => {
+    const name = h('input.text#cat-new', { placeholder: 'ex. Sport, Mental game, Vidéos', maxLength: 30, 'aria-label': 'Nouvelle catégorie' });
+    const add = () => { const v = name.value.trim(); if (!v) return; cats.push({ id: 'c-' + uid(), name: v, color: nextColor() }); draw(); body.querySelector('#cat-new')?.focus(); };
+    name.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
+    mount(body, 
+      h('p.small.muted', 'Grind, Entraînement et Étude sont toujours là. Ajoute tes propres catégories : elles apparaissent dans le calendrier, les objectifs et le bilan.'),
+      h('ul.cat-list', BUILTIN_TYPES.map((t) => h('li', swatch(t), h('span.grow', `${t.icon} ${t.name}`), h('span.small.muted', 'intégrée'))),
+        cats.map((c, i) => h('li', swatch(c),
+          h('input.text.grow', { value: c.name, 'aria-label': 'Nom de la catégorie', maxLength: 30, on: { input: (e) => { c.name = e.target.value; } } }),
+          h('div.colors', { role: 'radiogroup', 'aria-label': `Couleur de ${c.name}` }, CUSTOM_COLORS.map((col) => h('button.color-dot' + (col === c.color ? '.on' : ''), {
+            type: 'button', role: 'radio', 'aria-checked': String(col === c.color), 'aria-label': col, style: { '--c': col }, on: { click: () => { c.color = col; draw(); } },
+          }))),
+          h('button.icon-btn', { type: 'button', 'aria-label': `Supprimer ${c.name}`, on: { click: () => { cats.splice(i, 1); draw(); } } }, '✕')))),
+      h('div.row.gap', name, h('button.btn.secondary.sm', { type: 'button', on: { click: add } }, 'Ajouter')),
+      h('p.small.muted', 'Supprimer une catégorie garde ses créneaux : ils passent dans « Autre ».'),
+      h('div.row.end.gap',
+        h('button.btn.ghost', { type: 'button', on: { click: () => dlg.close() } }, 'Annuler'),
+        h('button.btn.primary', { type: 'button', on: { click: () => { saveCategories(cats.filter((c) => c.name.trim()).map((c) => ({ ...c, name: c.name.trim() }))); dlg.close(); render(); } } }, 'Enregistrer')));
+  };
+  draw();
 }

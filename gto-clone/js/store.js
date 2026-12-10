@@ -12,7 +12,7 @@ const DEFAULT = {
   sessions: [],
   drills: [],
   progress: EMPTY_PROGRESS(),
-  program: { slots: [] },
+  program: { slots: [], categories: [], goals: {} },
 };
 
 let state = load();
@@ -26,11 +26,17 @@ function load() {
       ...structuredClone(DEFAULT), ...s,
       settings: { ...DEFAULT.settings, ...(s.settings || {}) },
       progress: { ...EMPTY_PROGRESS(), ...(s.progress || {}) },
-      program: { slots: [], ...(s.program || {}) },
+      program: migrateProgram(s.program),
     };
   } catch {
     return structuredClone(DEFAULT);
   }
+}
+
+// Programme slots used to be Leakfinder training only, in whole hours.
+function migrateProgram(p = {}) {
+  const slots = (p.slots || []).map((x) => ({ ...x, minutes: x.minutes ?? (x.hours || 1) * 60, type: x.type || 'train' }));
+  return { categories: [], goals: {}, ...p, slots };
 }
 
 function save() {
@@ -66,5 +72,10 @@ export function saveProgress(p) { state.progress = p; save(); emit(); }
 // Programme: booked training slots.
 export const getSlots = () => state.program.slots;
 export function saveSlots(slots) { state.program = { ...state.program, slots }; save(); emit(); }
+// Custom slot categories [{ id, name, color }] and weekly goals in hours { [type]: h, total: h }.
+export const getCategories = () => state.program.categories;
+export function saveCategories(categories) { state.program = { ...state.program, categories }; save(); emit(); }
+export const getGoals = () => state.program.goals;
+export function saveGoals(goals) { state.program = { ...state.program, goals }; save(); emit(); }
 
 export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
