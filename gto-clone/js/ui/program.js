@@ -3,9 +3,11 @@
 // study, or a custom category). A slot counts as worked once validated; the
 // week shows worked vs planned hours per type against weekly goals, with the
 // last weeks' history. Training slots are filled with Leakfinder's spots to fix
-// and launch a Practice session.
-import { h, mount, pct, modal } from './dom.js';
-import { getSlots, getCategories, saveCategories, getGoals, saveGoals, uid } from '../store.js';
+// and launch a Practice session. The player's agenda (Google, Outlook) comes in
+// as an .ics file and shows as busy time; slots go out by link or .ics.
+import { h, mount, pct, modal, toast } from './dom.js';
+import { getSlots, getCategories, saveCategories, getGoals, saveGoals, getAgenda, saveAgenda, uid } from '../store.js';
+import { parseICS, googleLink, outlookLink, downloadICS } from '../data/agenda.js';
 import {
   spotsToFix, trainingDecisions, planSlots, addSlot, updateSlot, removeSlot, markSlotDone, unmarkSlot, overlaps, maxMinutes,
   slotStart, slotEnd, doneMinutes, weekStart, weekHours, weeksHistory, fmtHours, allTypes, typeOf, BUILTIN_TYPES, CUSTOM_COLORS, SPOT_MINUTES, STEP, DAY,
@@ -26,6 +28,10 @@ const whenLabel = (s) => `${dayLabel(new Date(slotStart(s)))} · ${timeLabel(slo
 const dateLong = (d) => d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' });
 const slotName = (s) => s.title || typeOf(s.type).name;
 const swatch = (t) => h('span.swatch', { style: { '--c': t.color }, 'aria-hidden': 'true' });
+// A slot as an agenda event.
+const slotEvent = (s) => ({ id: s.id, title: `${typeOf(s.type).icon} ${slotName(s)}`, start: slotStart(s), end: slotEnd(s), note: [typeOf(s.type).name, s.note].filter(Boolean).join(' · ') + '\nPlanifié dans RaiseMyPoker > Programme' });
+// Agenda events crossing [from, to).
+const busyBetween = (from, to) => (getAgenda()?.events || []).filter((e) => e.start < to && e.end > from);
 
 export async function renderProgram(el) {
   root = el;
@@ -56,6 +62,7 @@ function render() {
       h('div', h('h1', 'Programme'),
         h('p.muted', 'Planifie tes semaines : grind, entraînement, étude et le reste. Clique sur le calendrier pour poser un créneau, valide-le une fois fait : tes heures travaillées se comptent toutes seules.')),
       h('div.row.gap',
+        h('button.btn.secondary.sm', { type: 'button', on: { click: () => agendaDialog(start) } }, '📆 Agenda'),
         h('button.btn.secondary.sm', { type: 'button', on: { click: goalsDialog } }, '🎯 Objectifs'),
         h('button.btn.secondary.sm', { type: 'button', on: { click: categoriesDialog } }, '🏷️ Catégories'))),
     weekSummary(slots, start),
@@ -128,7 +135,20 @@ function calendar(slots, plan, start) {
   const now = Date.now();
   const cells = [h('div.cal-corner')];
   days.forEach((d, col) => {
-    cells.push(h('div.cal-day' + (d.toDateString() === new Date().toDateString() ? '.today' : ''), { style: { gridColumn: col + 2, gridRow: 1 } }, dayLabel(d)));
+    const dayFrom = d.getTime(), dayTo = new Date(d).setDate(d.getDate() + 1);
+    const busy = busyBetween(dayFrom, dayTo);
+    const allDay = busy.filter((e) => e.allDay);
+    cells.push(h('div.cal-day' + (d.toDateString() === new Date().toDateString() ? '.today' : ''), {
+      style: { gridColumn: col + 2, gridRow: 1 }, title: allDay.length ? allDay.map((e) => e.title).join('\n') : null,
+    }, h('span', dayLabel(d)), allDay.length ? h('span.cal-allday', `📌 ${allDay[0].title}${allDay.length > 1 ? ` +${allDay.length - 1}` : ''}`) : null));
+    // The player's own agenda: grey blocks under the slots, the cells stay clickable.
+    for (const e of busy.filter((x) => !x.allDay)) {
+      const a = Math.max(e.start, dayFrom), b = Math.min(e.end, dayTo);
+      const row = Math.floor((a - dayFrom) / (STEP * 60e3));
+      const span = Math.max(1, Math.ceil((b - dayFrom) / (STEP * 60e3)) - row);
+      cells.push(h('div.cal-busy', { style: { gridColumn: col + 2, gridRow: `${row + 2} / span ${Math.min(span, 48 - row)}` }, 'aria-hidden': 'true' },
+        h('span', `${timeLabel(e.start)} ${e.title}`)));
+    }
     for (let r = 0; r < 48; r++) {
       const key = localKey(d, r * STEP);
       const t = new Date(key).getTime();
@@ -285,6 +305,10 @@ function slotDialog(s, key) {
       h('div.field', h('div.field-label', 'Durée prévue'),
         h('div.row.gap', stepper('Durée prévue', d.minutes, STEP, max, STEP, (v) => { d.minutes = v; draw(); }),
           h('span.small.muted', `${timeLabel(t)} → ${timeLabel(t + d.minutes * 60e3)}`))),
+      (() => {
+        const clash = busyBetween(t, t + d.minutes * 60e3).filter((e) => !e.allDay);
+        return clash.length ? h('p.small.warn', `⚠ En même temps dans ton agenda : ${clash.map((e) => `${e.title} (${timeLabel(e.start)})`).join(', ')}`) : null;
+      })(),
       train ? null : h('div.field', h('label.field-label', { for: 'slot-note' }, 'Note'),
         h('input.text#slot-note', { value: d.note, placeholder: 'Optionnel', maxLength: 120, on: { input: (e) => { d.note = e.target.value; } } })),
       train ? h('label.check', h('input', { type: 'checkbox', checked: d.random, on: { change: (e) => { d.random = e.target.checked; draw(); } } }),
@@ -300,12 +324,70 @@ function slotDialog(s, key) {
           : null,
         h('div.row.gap.wrap', stepper('Temps travaillé', worked, 0, 24 * 60, 15, (v) => { worked = v; draw(); }),
           h('button.btn.primary.sm', { type: 'button', on: { click: () => { save(); markSlotDone(s.id, { minutes: worked }); dlg.close(); render(); } } }, cur?.done ? 'Corriger' : `Valider ${fmtHours(worked)}`))) : null,
+      cur ? (() => {
+        const ev = slotEvent({ ...cur, ...d, title: d.title.trim(), note: d.note.trim() });
+        return h('div.agenda-links',
+          h('span.field-label', 'Ajouter à mon agenda'),
+          h('a.btn.ghost.sm', { href: googleLink(ev), target: '_blank', rel: 'noopener' }, 'Google'),
+          h('a.btn.ghost.sm', { href: outlookLink(ev), target: '_blank', rel: 'noopener' }, 'Outlook'),
+          h('a.btn.ghost.sm', { href: outlookLink(ev, true), target: '_blank', rel: 'noopener', title: 'Compte Outlook professionnel ou scolaire (Microsoft 365)' }, 'Outlook pro'),
+          h('button.btn.ghost.sm', { type: 'button', on: { click: () => downloadICS([ev], `creneau-${cur.start.slice(0, 10)}.ics`) } }, 'Fichier .ics'));
+      })() : null,
       h('div.row.end.gap.wrap',
         isNew ? null : h('button.btn.ghost', { type: 'button', on: { click: () => { removeSlot(s.id); dlg.close(); render(); } } }, 'Supprimer'),
         h('button.btn.ghost', { type: 'button', on: { click: () => dlg.close() } }, 'Annuler'),
         train && !isNew && !cur?.done && slotEnd(s) > Date.now()
           ? h('button.btn.secondary', { type: 'button', disabled: !preview.length, on: { click: () => { save(); dlg.close(); launch(getSlots().find((x) => x.id === s.id), preview); } } }, 'Lancer l\'entraînement') : null,
         h('button.btn.primary', { type: 'button', disabled: d.minutes < STEP, on: { click: () => { save(); dlg.close(); render(); } } }, isNew ? 'Planifier' : 'Enregistrer')));
+  };
+  draw();
+}
+
+// Agenda: send the week's slots out (.ics), bring the player's agenda in (.ics).
+function agendaDialog(start) {
+  const body = h('div.book');
+  const dlg = modal('Agenda Google ou Outlook', body);
+  const weekEnd = new Date(start).setDate(start.getDate() + 7);
+  const draw = () => {
+    const ag = getAgenda();
+    const week = getSlots().filter((s) => slotStart(s) >= start.getTime() && slotStart(s) < weekEnd).sort((a, b) => slotStart(a) - slotStart(b));
+    const upcoming = getSlots().filter((s) => slotEnd(s) > Date.now());
+    const file = h('input', { type: 'file', accept: '.ics,text/calendar', hidden: true, on: { change: (e) => importFile(e.target.files[0]) } });
+    const importFile = async (f) => {
+      if (!f) return;
+      const events = parseICS(await f.text());
+      if (!events.length) { toast('Aucun événement trouvé dans ce fichier (ou rien entre il y a 3 mois et dans 1 an).'); return; }
+      saveAgenda({ name: f.name, at: new Date().toISOString(), events: events.slice(0, 3000) });
+      toast(`${events.length} événements importés de ton agenda.`);
+      draw(); render();
+    };
+    mount(body,
+      h('section.agenda-part',
+        h('div.panel-title', 'Envoyer mes créneaux vers mon agenda'),
+        h('p.small.muted', 'Télécharge un fichier .ics, puis importe-le : Google Agenda > ⚙ Paramètres > Importer et exporter > Importer ; Outlook > Ajouter un calendrier > Charger à partir d\'un fichier. Pour un seul créneau, ouvre-le dans le calendrier : il a ses boutons Google et Outlook.'),
+        h('div.row.gap.wrap',
+          h('button.btn.primary.sm', { type: 'button', disabled: !week.length, on: { click: () => downloadICS(week.map(slotEvent), `programme-${localKey(start, 0).slice(0, 10)}.ics`) } }, `Cette semaine (${week.length})`),
+          h('button.btn.secondary.sm', { type: 'button', disabled: !upcoming.length, on: { click: () => downloadICS(upcoming.map(slotEvent), 'programme-a-venir.ics') } }, `Tous les créneaux à venir (${upcoming.length})`)),
+        h('p.small.muted', 'Réimporter le même fichier met à jour les créneaux déjà envoyés au lieu de les doubler (dans Outlook, selon la version).')),
+      h('section.agenda-part',
+        h('div.panel-title', 'Voir mon agenda dans le Programme'),
+        h('p.small.muted', 'Récupère ton agenda en fichier .ics puis dépose-le ici : tes rendez-vous apparaissent en gris dans le calendrier.'),
+        h('ul.small.muted.agenda-how',
+          h('li', h('strong', 'Google Agenda : '), '⚙ Paramètres > Importer et exporter > Exporter. Tu reçois un .zip : ouvre-le et prends le fichier .ics.'),
+          h('li', h('strong', 'Outlook.com : '), '⚙ Paramètres > Calendrier > Calendriers partagés > Publier un calendrier, choisis « Peut afficher tous les détails », puis ouvre le lien ICS dans ton navigateur : il télécharge le fichier.'),
+          h('li', h('strong', 'Outlook sur PC : '), 'Fichier > Enregistrer le calendrier.')),
+        h('div.dropzone.agenda-drop', {
+          tabindex: 0, role: 'button', 'aria-label': 'Choisir un fichier .ics',
+          on: {
+            click: () => file.click(), keydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); file.click(); } },
+            dragover: (e) => { e.preventDefault(); e.currentTarget.classList.add('over'); }, dragleave: (e) => e.currentTarget.classList.remove('over'),
+            drop: (e) => { e.preventDefault(); e.currentTarget.classList.remove('over'); importFile(e.dataTransfer.files[0]); },
+          },
+        }, '📂 Dépose ton fichier .ics ici ou clique pour le choisir', file),
+        ag ? h('div.row.between.wrap',
+          h('span.small', `✓ ${ag.events.length} événements de « ${ag.name} », importés le ${new Date(ag.at).toLocaleDateString('fr-FR')}. Réimporte le fichier quand ton agenda change.`),
+          h('button.btn.ghost.sm', { type: 'button', on: { click: () => { saveAgenda(null); draw(); render(); } } }, 'Retirer mon agenda')) : null),
+      h('div.row.end', h('button.btn.ghost', { type: 'button', on: { click: () => dlg.close() } }, 'Fermer')));
   };
   draw();
 }

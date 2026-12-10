@@ -77,5 +77,8 @@ export const getCategories = () => state.program.categories;
 export function saveCategories(categories) { state.program = { ...state.program, categories }; save(); emit(); }
 export const getGoals = () => state.program.goals;
 export function saveGoals(goals) { state.program = { ...state.program, goals }; save(); emit(); }
+// The player's own agenda, imported from an .ics file: { name, at, events: [{ title, start, end, allDay }] } or null.
+export const getAgenda = () => state.program.agenda || null;
+export function saveAgenda(agenda) { state.program = { ...state.program, agenda }; save(); emit(); }
 
 export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);

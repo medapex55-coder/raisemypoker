@@ -7,6 +7,7 @@ import { rangeEquity, weightedMean } from './engine/equity.js';
 import { levelOf, streakOf } from './data/progress.js';
 import { playSessions, abi } from './data/playsessions.js';
 import { planSlots, overlaps, maxMinutes, weekStart, weekHours, weeksHistory, fmtHours } from './data/program.js';
+import { parseICS, toICS, googleLink, outlookLink } from './data/agenda.js';
 import { initialState, applyAction, legalActions, foldTo, dealBoard, replay, POS, alive, isIP, stateKey, pot, remaining } from './engine/game.js';
 import { solve, createSolver } from './engine/solver.js';
 import { createParallelSolver } from './engine/solver-parallel.js';
@@ -1296,6 +1297,34 @@ await test('U53', 'programme: worked hours count validated slots, per type and p
   assert(hist.map((x) => x.total.done).join(',') === '0,210,60', hist.map((x) => x.total.done).join(','));
   assert(fmtHours(210) === '3h30' && fmtHours(60) === '1h' && fmtHours(15) === '0h15', 'hours label');
 });
+await test('U54', 'agenda: an .ics export is read (UTC, local zone, all day, folded lines, repeats, exceptions); slots go out as .ics and links', () => {
+  const ics = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0',
+    'BEGIN:VEVENT', 'UID:a', 'DTSTART:20261210T180000Z', 'DTEND:20261210T193000Z', 'SUMMARY:Dentiste\\, Dr Mart', ' in', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:b', 'DTSTART;TZID=Europe/Paris:20261211T090000', 'DTEND;TZID=Europe/Paris:20261211T100000', 'SUMMARY:Réunion', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:c', 'DTSTART;VALUE=DATE:20261225', 'DTEND;VALUE=DATE:20261226', 'SUMMARY:Noël', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:d', 'DTSTART:20261207T070000Z', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=4', 'EXDATE:20261209T070000Z', 'SUMMARY:Sport', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:e', 'DTSTART:20261212T100000Z', 'DTEND:20261212T110000Z', 'TRANSP:TRANSPARENT', 'SUMMARY:Libre', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:f', 'DTSTART:20261213T100000Z', 'DTEND:20261213T110000Z', 'STATUS:CANCELLED', 'SUMMARY:Annulé', 'END:VEVENT',
+    'BEGIN:VEVENT', 'UID:g', 'DTSTART:20250101T100000Z', 'DTEND:20250101T110000Z', 'SUMMARY:Vieux', 'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+  const ev = parseICS(ics, { from: Date.UTC(2026, 10, 1), to: Date.UTC(2027, 0, 31) });
+  const by = (t) => ev.filter((e) => e.title === t);
+  assert(by('Dentiste, Dr Martin').length === 1 && by('Dentiste, Dr Martin')[0].start === Date.UTC(2026, 11, 10, 18) && by('Dentiste, Dr Martin')[0].end === Date.UTC(2026, 11, 10, 19, 30), 'UTC event, folded and escaped title');
+  assert(by('Réunion')[0]?.start === new Date(2026, 11, 11, 9).getTime(), 'TZID time read as local time');
+  assert(by('Noël')[0]?.allDay && by('Noël')[0].start === new Date(2026, 11, 25).getTime(), 'all-day event');
+  const sport = by('Sport').map((e) => new Date(e.start).getUTCDate());
+  assert(sport.join(',') === '7,14,16', `weekly repeat with COUNT and EXDATE (${sport})`);
+  assert(!by('Libre').length && !by('Annulé').length && !by('Vieux').length, 'free, cancelled and out-of-range events left out');
+  const slot = { id: 'x1', title: '🃏 Session; MTT, 6 tables', start: Date.UTC(2026, 11, 10, 19), end: Date.UTC(2026, 11, 10, 22, 30), note: 'Grind\nPlanifié' };
+  const out = toICS([slot]);
+  assert(/UID:x1@raisemypoker/.test(out) && /DTSTART:20261210T190000Z/.test(out) && out.split('\r\n').every((l) => new TextEncoder().encode(l).length <= 75), 'ics written and folded');
+  const back = parseICS(out, { from: Date.UTC(2026, 11, 1), to: Date.UTC(2026, 11, 31) });
+  assert(back.length === 1 && back[0].title === slot.title && back[0].start === slot.start && back[0].end === slot.end, 'ics round trip');
+  assert(googleLink(slot).includes('dates=20261210T190000Z%2F20261210T223000Z'), googleLink(slot));
+  assert(outlookLink(slot).startsWith('https://outlook.live.com/') && outlookLink(slot).includes('startdt=2026-12-10T19%3A00%3A00.000Z') && outlookLink(slot, true).startsWith('https://outlook.office.com/'), outlookLink(slot));
+});
 
 // ---------- flows in the real app ----------
 const frame = document.getElementById('frame');
@@ -1712,6 +1741,28 @@ await test('F17-H2', 'programme: a past grind slot is validated in one click and
   if (thisWeek) assert(doc().querySelector('.big-hours').textContent === '1h30', doc().querySelector('.big-hours').textContent);
   assert(/objectif 20h/.test(doc().querySelector('.week-sum').textContent), 'weekly goal shown');
   store.saveSlots([]); store.saveGoals({});
+});
+await test('F17-H3', 'programme: the imported agenda shows as busy time; a slot has its Google / Outlook links', async () => {
+  const mod = (path) => frame.contentWindow.eval(`import('${new URL(path, frame.contentWindow.location.href).href}')`);
+  let store = await mod('js/store.js');
+  const day = new Date(); day.setDate(day.getDate() + 1); day.setHours(0, 0, 0, 0); // tomorrow
+  const p = (n) => String(n).padStart(2, '0');
+  const key = `${day.getFullYear()}-${p(day.getMonth() + 1)}-${p(day.getDate())}`;
+  store.saveAgenda({ name: 'test.ics', at: new Date().toISOString(), events: [{ title: 'Rendez-vous test', start: new Date(`${key}T14:00`).getTime(), end: new Date(`${key}T15:00`).getTime(), allDay: false }] });
+  store.saveSlots([{ id: 's1', start: `${key}T14:30`, minutes: 120, type: 'grind', title: 'Grind test', note: '', done: null }]);
+  await load('#/program');
+  store = await mod('js/store.js');
+  const nav = await waitFor(() => doc().querySelector('.cal-grid'));
+  if (day.getDay() === 1) byRole('button', 'Semaine suivante').click(); // tomorrow is next week
+  await waitFor(() => [...doc().querySelectorAll('.cal-busy')].some((b) => /Rendez-vous test/.test(b.textContent)));
+  [...doc().querySelectorAll('.cal-slot')].find((b) => /Grind test/.test(b.textContent)).click();
+  const dlg = await waitFor(() => doc().querySelector('.modal'));
+  assert(/En même temps dans ton agenda : Rendez-vous test/.test(dlg.textContent), 'clash shown');
+  const g = [...dlg.querySelectorAll('a')].find((a) => a.textContent === 'Google');
+  assert(g && g.href.startsWith('https://calendar.google.com/') && /Grind\+test/.test(g.href), 'Google link');
+  dlg.querySelector('.icon-btn').click();
+  void nav;
+  store.saveSlots([]); store.saveAgenda(null);
 });
 await test('F18-H1', 'leakfinder: « Étudier » on a red spot opens it in Practice, ready to start', async () => {
   // Three hands where the hero folds AA first in on the BTN: a clear weak spot.
