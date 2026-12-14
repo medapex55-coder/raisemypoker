@@ -1826,16 +1826,27 @@ await test('F19-H1', 'backup: export then import restores the data, a wrong file
   const bk = await frame.contentWindow.eval(`import('${new URL('js/data/backup.js', frame.contentWindow.location.href).href}')`);
   const ls = frame.contentWindow.localStorage;
   ls.setItem('gtoc.test', '{"sessions":[],"mark":1}');
-  ls.setItem('gtoc.data.test', '{"mark":2}');
+  const ds = await frame.contentWindow.eval(`import('${new URL('js/data/datastore.js', frame.contentWindow.location.href).href}')`);
+  await ds.replaceData('{"mark":2}');
   const file = bk.exportBackup();
   ls.setItem('gtoc.test', '{"sessions":[]}');
-  ls.removeItem('gtoc.data.test');
-  bk.importBackup(file);
-  assert(JSON.parse(ls.getItem('gtoc.test')).mark === 1 && JSON.parse(ls.getItem('gtoc.data.test')).mark === 2, 'restored');
+  await ds.replaceData(null);
+  await bk.importBackup(file);
+  assert(JSON.parse(ls.getItem('gtoc.test')).mark === 1 && JSON.parse(ds.dataJSON()).mark === 2, 'restored');
   let refused = 0;
-  for (const bad of ['pas du json', '{"app":"autre"}', '{"app":"spotwise-backup","training":"{abîmé"}']) { try { bk.importBackup(bad); } catch { refused++; } }
+  for (const bad of ['pas du json', '{"app":"autre"}', '{"app":"spotwise-backup","training":"{abîmé"}']) { try { await bk.importBackup(bad); } catch { refused++; } }
   assert(refused === 3 && JSON.parse(ls.getItem('gtoc.test')).mark === 1, 'wrong files refused');
-  ls.removeItem('gtoc.test'); ls.removeItem('gtoc.data.test');
+  ls.removeItem('gtoc.test'); await ds.replaceData(null);
+});
+await test('F19-H2', 'hand data left in localStorage moves to IndexedDB at load and frees the room', async () => {
+  localStorage.setItem('gtoc.data.test', '{"v":4,"screenNames":["Migre"]}');
+  await load('#/data');
+  const ds = await frame.contentWindow.eval(`import('${new URL('js/data/datastore.js', frame.contentWindow.location.href).href}')`);
+  assert(localStorage.getItem('gtoc.data.test') === null && ds.getScreenNames()[0] === 'Migre', 'moved');
+  await load('#/data');
+  const again = await frame.contentWindow.eval(`import('${new URL('js/data/datastore.js', frame.contentWindow.location.href).href}')`);
+  assert(again.getScreenNames()[0] === 'Migre', 'read back from IndexedDB');
+  await again.replaceData(null);
 });
 await test('F20-H1', 'tournament: setup, table with field and blinds, then a note and a recap at the end', async () => {
   await load('#/practice');

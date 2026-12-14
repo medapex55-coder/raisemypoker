@@ -23,6 +23,8 @@ const sgn = (x, d = 1) => (x > 0 ? '+' : '') + x.toFixed(d).replace('.', ',');
 const plural = (n, one, many) => `${n} ${n > 1 ? many : one}`;
 const fmtDate = (s) => new Date(s).toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
+window.addEventListener('rmp:data-not-saved', () => toast('Stockage plein : le navigateur n\'a pas pu enregistrer tes mains.'));
+
 let root;
 let lastReport = null;
 let unsub = null;
@@ -46,7 +48,6 @@ function reportText(rep, from = '') {
   if (rep.ok) parts.push(`${plural(rep.ok, 'fichier importé', 'fichiers importés')} · ${plural(rep.newTournaments, 'nouveau tournoi', 'nouveaux tournois')} · ${plural(rep.newHands, 'nouvelle main', 'nouvelles mains')}`);
   if (rep.duplicates.length) parts.push(`${plural(rep.duplicates.length, 'fichier déjà importé ignoré', 'fichiers déjà importés ignorés')}`);
   if (!parts.length) parts.push('Aucun fichier lisible');
-  if (!rep.saved) return 'Stockage plein : le navigateur n\'a pas pu tout enregistrer';
   return (from ? from + ' : ' : '') + parts.join(' · ');
 }
 
@@ -380,7 +381,7 @@ function backupPanel() {
     const file = e.target.files[0];
     e.target.value = '';
     if (!file || !confirm('Remplacer toutes les données de ce navigateur par cette sauvegarde ?')) return;
-    try { importBackup(await file.text()); location.reload(); } catch (err) { toast(err.message); }
+    try { await importBackup(await file.text()); location.reload(); } catch (err) { toast(err.message); }
   };
   return h('section.panel.backup', h('div.panel-title', 'Sauvegarde'),
     h('p.small.muted', 'Tes mains, sessions, XP et badges sont gardés dans ce navigateur, pour cette adresse du site. Exporte-les pour les retrouver sur une autre adresse ou un autre ordinateur. Les passerelles seront à reconnecter.'),

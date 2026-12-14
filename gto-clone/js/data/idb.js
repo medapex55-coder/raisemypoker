@@ -1,6 +1,6 @@
 // A small key-value store in IndexedDB. Unlike localStorage (about 5 MB for
-// the whole medapex55-coder.github.io origin, shared with the hand
-// histories and the old apex-demo site), it has room to spare and keeps
+// the whole medapex55-coder.github.io origin, shared with the old apex-demo
+// site), it has room to spare for hand histories and charts, and keeps
 // Blobs (screenshots) as they are. Every call resolves, to null / false
 // when IndexedDB is unavailable (private window, blocked storage).
 import { SUFFIX } from '../auth.js';

@@ -1,12 +1,14 @@
 // My Data storage: imported tournaments, the hero's preflop decisions, one
-// small record per hand, and the import sessions — kept in this browser only
-// (localStorage key gtoc.data.v1).
+// small record per hand, and the import sessions — kept in this browser only,
+// in IndexedDB (key gtoc.data.v1). Hand histories grow without limit, and
+// localStorage (about 5 MB for the whole site) is needed for the accounts.
 import { SUFFIX } from '../auth.js';
 import { parseFile, money } from './parsers.js';
 import { extractDecisions } from './decisions.js';
 import { handRecord } from './handstats.js';
 import { hashStr } from '../engine/rng.js';
 import { storeHands, dropVillains } from './villains.js';
+import { idbGet, idbSet, keepStorage } from './idb.js';
 
 // Anti-duplicate rule:
 // - a file already imported (same content) is skipped;
@@ -15,7 +17,7 @@ import { storeHands, dropVillains } from './villains.js';
 // - a hand is identified by its hand number: the same hand is kept once,
 //   even when it shows up in two files.
 const KEY = (/[?&]test=1/.test(location.search) ? 'gtoc.data.test' : 'gtoc.data.v1') + SUFFIX;
-export const DATA_KEY = KEY;
+
 // v4: opponent profiles (Leakfinder › Live action), built from the hand histories.
 // v3: decisions keep the exact stack depth from 10 to 20bb (one chart per stack).
 // v2: Winamax uncalled bets and re-entries read from the hands. Hand records
@@ -23,12 +25,33 @@ export const DATA_KEY = KEY;
 const VERSION = 4;
 const EMPTY = () => ({ v: VERSION, tournaments: {}, decisions: {}, hands: {}, sessions: [], screenNames: [], files: {} });
 const fingerprint = (text) => `${text.length}:${hashStr(text)}`;
-let db = load();
+let db = await load();
 
-function load() {
+// A localStorage copy is data from before the move to IndexedDB, or a write
+// IndexedDB refused: either way it is the newest, and it moves over.
+async function readStored() {
+  let old = null;
+  try { old = localStorage.getItem(KEY); } catch { /* blocked storage */ }
+  if (old == null) return idbGet(KEY);
+  await write(old);
+  return old;
+}
+// The localStorage copy goes only once IndexedDB holds the data.
+async function write(raw) {
+  if (await idbSet(KEY, raw)) {
+    try { localStorage.removeItem(KEY); } catch { /* blocked storage */ }
+    return true;
+  }
+  try { localStorage.setItem(KEY, raw); return true; } catch { return false; }
+}
+
+async function load() {
   let d;
-  try { d = { ...EMPTY(), v: 1, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; }
-  catch { return EMPTY(); }
+  try {
+    const raw = await readStored();
+    if (!raw) return EMPTY(); // nothing stored: write nothing
+    d = { ...EMPTY(), v: 1, ...JSON.parse(raw) };
+  } catch { return EMPTY(); }
   if (d.v < VERSION) {
     // Files are read again on the next import or gateway sync (hands are replaced, never doubled).
     for (const key in d.hands) if (d.tournaments[key] && d.hands[key].length) d.tournaments[key].stale = true;
@@ -42,15 +65,23 @@ function load() {
     d.files = {};
     for (const k in d) if (k.startsWith('gateway') && d[k]) d[k] = { ...d[k], seen: {}, last: null };
     d.v = VERSION;
-    try { localStorage.setItem(KEY, JSON.stringify(d)); } catch { /* storage full */ }
+    await write(JSON.stringify(d));
   }
   return d;
 }
 // Tournaments whose hands were imported before the last fix of the numbers.
 export const staleCount = () => Object.values(db.tournaments).filter((t) => t.stale).length;
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(db)); return true; }
-  catch { return false; }
+  keepStorage();
+  write(JSON.stringify(db)).then((ok) => { if (!ok) window.dispatchEvent(new CustomEvent('rmp:data-not-saved')); });
+}
+// For the backup file: everything here, as text; and its replacement.
+export const dataJSON = () => JSON.stringify(db);
+export async function replaceData(raw) {
+  const text = raw ?? JSON.stringify(EMPTY());
+  if (!(await write(text))) return false;
+  db = { ...EMPTY(), ...JSON.parse(text) };
+  return true;
 }
 
 export const getTournaments = () => Object.values(db.tournaments).sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.tid.localeCompare(a.tid));
@@ -172,6 +203,6 @@ export function importFiles(files, { source = 'manual' } = {}) {
   }
   if (report.newTournaments || report.newHands) db.sessions.push({ id: sid, at: new Date().toISOString(), files: report.ok, hands: report.newHands, keys: [...report.tournaments], source });
   Object.values(db.tournaments).forEach(derive);
-  report.saved = save();
+  save();
   return report;
 }
