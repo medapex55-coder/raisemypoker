@@ -1,6 +1,7 @@
 // Local persistence (localStorage key gtoc.v1). Same shapes as replica/schema.sql.
 // The test suite runs the app with ?test=1 so it never touches real data.
-const KEY = /[?&]test=1/.test(location.search) ? 'gtoc.test' : 'gtoc.v1';
+import { SUFFIX } from './auth.js';
+const KEY = (/[?&]test=1/.test(location.search) ? 'gtoc.test' : 'gtoc.v1') + SUFFIX;
 export const STORE_KEY = KEY;
 const MAX_DECISIONS = 2000;
 const MAX_HAND_LOGS = 300; // replayable hands kept across all sessions
@@ -8,7 +9,7 @@ const MAX_HAND_LOGS = 300; // replayable hands kept across all sessions
 export const EMPTY_PROGRESS = () => ({ xp: 0, days: {}, badges: {}, bestCombo: 0, counts: { decisions: 0, postflop: 0, multiway: 0, ko: 0 } });
 
 const DEFAULT = {
-  settings: { units: 'bb', gridMode: 'full', cellNumbers: false, fourColor: true, openStyle: 'standard' },
+  settings: { units: 'bb', gridMode: 'full', cellNumbers: false, fourColor: true, openStyle: 'standard', baseCharts: SUFFIX ? 'mine' : 'site' },
   sessions: [],
   drills: [],
   progress: EMPTY_PROGRESS(),

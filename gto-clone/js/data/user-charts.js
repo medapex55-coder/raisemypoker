@@ -7,8 +7,9 @@
 import { CLASS_BY_NAME, RANKS } from '../engine/cards.js';
 import { STACKS } from '../engine/game.js';
 import { idbGet, idbSet, keepStorage } from './idb.js';
+import { SUFFIX } from '../auth.js';
 
-const KEY = 'rmp.userCharts.v1';
+const KEY = 'rmp.userCharts.v1' + SUFFIX;
 export const OPEN_SEATS = ['LJ', 'HJ', 'CO', 'BTN', 'SB'];
 export const BB_VS = ['LJ', 'HJ', 'CO', 'BTN', 'SB', 'vsLimp', 'vsLimp3bet', 'vsLimpShove'];
 export const OPEN_CODES = 'RFLTXMHAam';

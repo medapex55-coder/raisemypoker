@@ -3,7 +3,9 @@
 // histories and the old apex-demo site), it has room to spare and keeps
 // Blobs (screenshots) as they are. Every call resolves, to null / false
 // when IndexedDB is unavailable (private window, blocked storage).
-const DB = /[?&]test=1/.test(location.search) ? 'raisemypoker-test' : 'raisemypoker';
+import { SUFFIX } from '../auth.js';
+
+const DB = (/[?&]test=1/.test(location.search) ? 'raisemypoker-test' : 'raisemypoker') + SUFFIX;
 const STORE = 'kv';
 let db = null;
 

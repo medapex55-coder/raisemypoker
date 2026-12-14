@@ -9,12 +9,16 @@ import { renderProgram } from './ui/program.js';
 import { renderAnalysis } from './ui/analysis.js';
 import { getSettings, setSetting, onChange } from './store.js';
 import { CLASSES } from './engine/cards.js';
-import { setOpenStyle } from './engine/strategy.js';
+import { setOpenStyle, setSiteCharts } from './engine/strategy.js';
 import { startAutoSync } from './data/gateway.js';
 import { PlayerChip } from './ui/gamify.js';
+import { renderLanding } from './ui/landing.js';
+import { renderAccount } from './ui/account.js';
+import { getUser, needsSignIn, signOut } from './auth.js';
 
 setOpenStyle(getSettings().openStyle || 'standard');
-startAutoSync();
+setSiteCharts(getSettings().baseCharts !== 'mine');
+if (!needsSignIn()) startAutoSync();
 
 const ROUTES = {
   study: { label: 'Étude', icon: '📚', render: renderStudy, key: studyKey },
@@ -24,6 +28,7 @@ const ROUTES = {
   leaks: { label: 'Leakfinder', icon: '🔍', render: renderLeaks },
   program: { label: 'Programme', icon: '📅', render: renderProgram },
   analysis: { label: 'Analyse de main', icon: '🔬', render: renderAnalysis },
+  account: { label: 'Mon compte', render: renderAccount, hidden: true },
   design: { label: 'Design', render: renderDesign, hidden: true },
 };
 
@@ -31,6 +36,13 @@ const app = document.getElementById('app');
 let current = null;
 
 function route() {
+  if (needsSignIn()) {
+    if (current === 'practice') leavePractice();
+    current = null;
+    document.querySelectorAll('.overlay').forEach((o) => o.remove());
+    // Signing in changes which data is read: reload once the session is stored.
+    return renderLanding(app, (isNew) => { history.replaceState(null, '', isNew ? '#/account' : '#/study'); location.reload(); });
+  }
   const name = (location.hash.match(/^#\/(\w+)/) || [])[1] || 'study';
   const r = ROUTES[name] ? name : 'study';
   if (current === 'practice' && r !== 'practice') leavePractice();
@@ -58,13 +70,18 @@ function topNav(active) {
 
 function openSettings() {
   const s = getSettings();
+  const u = getUser();
   const body = h('div.settings');
   const draw = () => body.replaceChildren(
+    ...(u ? [h('div.field', h('div.field-label', 'Compte'), h('div.row.between.account',
+      h('div.account-id', h('strong', u.name), u.email && h('span.muted.small', u.email)),
+      h('button.btn.secondary.sm', { type: 'button', on: { click: () => { signOut(); location.reload(); } } }, u.provider === 'guest' ? 'Se connecter' : 'Se déconnecter')))] : []),
+    h('a.btn.secondary', { href: '#/account' }, 'Configurer mon compte (charts, mains)'),
     h('div.field', h('div.field-label', 'Tailles de mise (postflop)'), Segmented('Unités de mise', [{ value: 'bb', label: 'Big blinds' }, { value: 'pct', label: '% du pot' }], s.units, (v) => { setSetting('units', v); draw(); refresh(); })),
     h('div.field', h('div.field-label', 'Charts d\'open (first in)'), Segmented('Style d\'open', [{ value: 'tight', label: 'Tight' }, { value: 'standard', label: 'Standard' }, { value: 'loose', label: 'Loose' }], s.openStyle, (v) => { setSetting('openStyle', v); setOpenStyle(v); draw(); refresh(); })),
     h('div.field', h('div.field-label', 'Cases de la grille'), Segmented('Mode de grille', [{ value: 'full', label: 'Pleine hauteur' }, { value: 'weight', label: 'Selon le poids dans la range' }], s.gridMode, (v) => { setSetting('gridMode', v); draw(); refresh(); })),
     h('label.check', h('input', { type: 'checkbox', checked: s.cellNumbers, on: { change: (e) => { setSetting('cellNumbers', e.target.checked); refresh(); } } }), ' Afficher les chiffres dans les cases'),
-    h('p.muted.small', 'Les opens first in suivent tes charts. Les autres spots préflop suivent tes chartes importées, sinon un modèle simple. Postflop, le modèle sert tant que le solver (heads-up) reste à lancer.'),
+    h('p.muted.small', 'Les opens first in suivent tes charts importées, sinon les charts de base choisies dans « Mon compte ». Les autres spots préflop suivent tes chartes importées, sinon un modèle simple. Postflop, le modèle sert tant que le solver (heads-up) reste à lancer.'),
   );
   draw();
   const wrap = h('div.overlay.drawer-wrap', { on: { mousedown: (e) => { if (e.target === wrap) close(); } } },

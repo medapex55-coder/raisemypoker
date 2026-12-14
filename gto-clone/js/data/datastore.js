@@ -1,6 +1,7 @@
 // My Data storage: imported tournaments, the hero's preflop decisions, one
 // small record per hand, and the import sessions — kept in this browser only
 // (localStorage key gtoc.data.v1).
+import { SUFFIX } from '../auth.js';
 import { parseFile, money } from './parsers.js';
 import { extractDecisions } from './decisions.js';
 import { handRecord } from './handstats.js';
@@ -13,7 +14,7 @@ import { storeHands, dropVillains } from './villains.js';
 //   again updates it, it is never added twice;
 // - a hand is identified by its hand number: the same hand is kept once,
 //   even when it shows up in two files.
-const KEY = /[?&]test=1/.test(location.search) ? 'gtoc.data.test' : 'gtoc.data.v1';
+const KEY = (/[?&]test=1/.test(location.search) ? 'gtoc.data.test' : 'gtoc.data.v1') + SUFFIX;
 export const DATA_KEY = KEY;
 // v4: opponent profiles (Leakfinder › Live action), built from the hand histories.
 // v3: decisions keep the exact stack depth from 10 to 20bb (one chart per stack).

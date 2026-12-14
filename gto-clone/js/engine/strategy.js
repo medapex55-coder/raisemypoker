@@ -119,28 +119,50 @@ const BB_BY_DEPTH = { 20: { charts: BB_CHARTS_20 }, 25: { charts: BB_CHARTS_25 }
 // The other seats' charts facing a single open: { [defender]: { [opener]: chart } }.
 const DEF_BY_DEPTH = { 100: VS_OPEN_100 };
 const chartOpen = (open) => open === '2' || open === '2.5';
+// The built-in charts are the site owner's. An account that wants a blank start
+// turns them off: opens then follow a plain "best hands first" range per seat
+// (until it imports its own charts), and the other spots follow the model.
+let siteCharts = true;
+export const usesSiteCharts = () => siteCharts;
+export function setSiteCharts(on) {
+  if (!!on === siteCharts) return;
+  siteCharts = !!on;
+  clearSolutions(); // clears the cache too
+}
+const GENERIC_WIDTHS = { LJ: 0.17, HJ: 0.21, CO: 0.27, BTN: 0.43, SB: 0.45 };
+let generic = null;
+function genericOpens() {
+  return (generic ||= Object.fromEntries(Object.entries(GENERIC_WIDTHS).map(([seat, width]) => {
+    const grid = Array.from({ length: 13 }, () => Array(13).fill('F'));
+    for (const c of CLASSES) if (PERCENTILE[c.id] <= width) grid[c.row][c.col] = 'R';
+    return [seat, grid.map((r) => r.join(''))];
+  })));
+}
+const openSet = (depth) => (siteCharts ? OPEN_BY_DEPTH[depth] : genericOpens());
+const exactSet = (stack) => (siteCharts ? OPEN_CHARTS_EXACT[stack] : undefined);
+
 // A chart given for this exact stack and seat (10 to 19bb, or imported in
 // Study at any stack), or null. Imported charts win over the built-in ones.
 // With no chart at the stack, the chart with the nearest stack plays: an
 // imported one wins when no built-in chart is nearer (a tie goes to the import).
-export const exactChart = (p, stack) => userOpenChart(POS[p], stack) || OPEN_CHARTS_EXACT[stack]?.[POS[p]] || userOpenChart(POS[p], nearUserOpen(p, stack)) || null;
+export const exactChart = (p, stack) => userOpenChart(POS[p], stack) || exactSet(stack)?.[POS[p]] || userOpenChart(POS[p], nearUserOpen(p, stack)) || null;
 // The stack of the imported open chart nearest to `stack`, when no built-in
 // chart (20, 25, 50, 100bb, the 10-19bb ones) is nearer; else null.
 function nearUserOpen(p, stack) {
   const seat = POS[p], n = nearestStack(userOpenStacks(seat), stack);
   if (n == null) return null;
-  const built = [...Object.keys(OPEN_CHARTS_EXACT).filter((s) => OPEN_CHARTS_EXACT[s][seat]).map(Number), ...[20, 25, 50, 100].filter((d) => OPEN_BY_DEPTH[d][seat])];
+  const built = [...Object.keys(OPEN_CHARTS_EXACT).filter((s) => exactSet(s)?.[seat]).map(Number), ...[20, 25, 50, 100].filter((d) => openSet(d)[seat])];
   return built.some((s) => Math.abs(s - stack) < Math.abs(n - stack)) ? null : n;
 }
 // The depth of the chart a seat opens with: its exact stack, the nearest
 // imported chart's, or the nearest chart depth.
 export function chartDepthFor(p, stack) {
-  if (userOpenChart(POS[p], stack) || OPEN_CHARTS_EXACT[stack]?.[POS[p]]) return stack;
+  if (userOpenChart(POS[p], stack) || exactSet(stack)?.[POS[p]]) return stack;
   return nearUserOpen(p, stack) ?? chartDepth(stack);
 }
 
 export function chartCodeAt(p, cls, depth) {
-  const ch = userOpenChart(POS[p], depth) || OPEN_BY_DEPTH[depth][POS[p]];
+  const ch = userOpenChart(POS[p], depth) || openSet(depth)[POS[p]];
   return ch ? ch[cls.row][cls.col] : null;
 }
 export function chartCode(p, cls, stack = 100) {
@@ -161,14 +183,14 @@ export function openFreqs(p, cls, stack) {
 // limp-reraise or limp-shove after the BB raised.
 // The BB's charts at a stack: the built-in set, with the imported ones on top.
 function bbSetAt(stack) {
-  const user = userBbCharts(stack), base = BB_BY_DEPTH[stack];
+  const user = userBbCharts(stack), base = siteCharts ? BB_BY_DEPTH[stack] : undefined;
   if (!user) return base || null;
   return { charts: { ...(base?.charts || {}), ...user } };
 }
 // Is there a chart (built-in or imported) for exactly this spot and stack?
 // type 'open' (seat LJ..SB) or 'bb' (vs LJ..SB, vsLimp, vsLimp3bet, vsLimpShove).
 export function hasChart(type, seat, stack) {
-  if (type === 'open') return !!(userOpenChart(seat, stack) || OPEN_CHARTS_EXACT[stack]?.[seat] || OPEN_BY_DEPTH[stack]?.[seat]);
+  if (type === 'open') return !!(userOpenChart(seat, stack) || exactSet(stack)?.[seat] || openSet(stack)?.[seat]);
   return !!bbSetAt(stack)?.charts?.[seat];
 }
 function bbChartAt(st, depth) {
@@ -274,7 +296,7 @@ function userSpotChart(st, near = false) {
 }
 function defChart(st) {
   const p = st.toAct, o = st.lastAggr, stack = chartStack(st), depth = chartDepth(stack);
-  const set = DEF_BY_DEPTH[depth]?.[POS[p]];
+  const set = siteCharts ? DEF_BY_DEPTH[depth]?.[POS[p]] : null;
   if (!set || !chartFits(stack) || st.raiseLevel !== 1 || st.limpers.length) return null;
   if (remaining(st, o) <= 0 || !alive(st).every((i) => i === o || i >= p)) return null;
   const ch = set[POS[o]];

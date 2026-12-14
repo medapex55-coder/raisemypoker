@@ -50,7 +50,7 @@ function reportText(rep, from = '') {
   return (from ? from + ' : ' : '') + parts.join(' · ');
 }
 
-async function readFiles(fileList) {
+async function readFiles(fileList, redraw = render) {
   const files = [];
   for (const f of fileList) {
     if (!/\.txt$/i.test(f.name)) continue;
@@ -61,7 +61,7 @@ async function readFiles(fileList) {
   toast(reportText(rep));
   importBadges(rep);
   lastReport = rep;
-  render();
+  redraw();
 }
 
 // ---------- Room gateways (Winamax, PokerStars) ----------
@@ -76,13 +76,13 @@ const GATEWAYS = {
   },
 };
 
-function gatewayPanel(room) {
+export function gatewayPanel(room, redraw = render) {
   const box = h('section.panel.gateway', h('div.panel-title', GATEWAYS[room].title), h('p.small.muted', 'Chargement…'));
-  fillGateway(box, room);
+  fillGateway(box, room, redraw);
   return box;
 }
 
-async function fillGateway(box, room) {
+async function fillGateway(box, room, redraw) {
   const g = getGateway(room);
   const cfg = GATEWAYS[room];
   const help = h('details.help', h('summary', 'Comment ça marche ?'),
@@ -93,7 +93,7 @@ async function fillGateway(box, room) {
       h('li', 'Ici, connecte ce dossier ', h('code', cfg.dest), ' une fois. Ensuite, le site le relit tout seul au démarrage et toutes les 2 minutes tant qu\'il est ouvert, et n\'importe que ce qui est nouveau.'),
       h('li', 'Rien n\'est envoyé sur Internet : les fichiers sont lus par ton navigateur, sur ton PC.')));
   if (!gatewaySupported()) {
-    const input = h('input', { type: 'file', webkitdirectory: true, multiple: true, hidden: true, on: { change: (e) => readFiles(e.target.files) } });
+    const input = h('input', { type: 'file', webkitdirectory: true, multiple: true, hidden: true, on: { change: (e) => readFiles(e.target.files, redraw) } });
     box.replaceChildren(h('div.panel-title', cfg.title),
       h('p.small', 'Ton navigateur ne permet pas de garder l\'accès à un dossier (c\'est possible avec Chrome ou Edge). Tu peux quand même importer tout un dossier d\'un coup : les fichiers déjà importés sont ignorés.'),
       h('div.row.gap', input, h('button.btn.secondary', { type: 'button', on: { click: () => input.click() } }, 'Importer un dossier')), help);
@@ -112,7 +112,7 @@ async function fillGateway(box, room) {
       lastReport = res.report || lastReport;
       if (res.report) importBadges(res.report);
       toast(res.report ? reportText(res.report, cfg.title) : `${cfg.title} : rien de nouveau (${plural(res.total, 'fichier', 'fichiers')} dans le dossier)`);
-      render();
+      redraw();
     } catch (e) { if (e?.name !== 'AbortError') toast('Impossible de lire ce dossier : ' + (e?.message || e)); }
   };
   box.replaceChildren(h('div.panel-title', cfg.title),
@@ -121,8 +121,8 @@ async function fillGateway(box, room) {
       !dir ? h('button.btn.primary', { type: 'button', on: { click: () => sync() } }, 'Connecter un dossier') : null,
       dir && !access ? h('button.btn.primary', { type: 'button', on: { click: () => sync(true) } }, 'Autoriser et synchroniser') : null,
       dir && access ? h('button.btn.secondary', { type: 'button', on: { click: () => sync() } }, 'Synchroniser maintenant') : null,
-      dir ? h('button.btn.ghost.sm', { type: 'button', on: { click: async () => { await pickFolder(room).catch(() => null); render(); } } }, 'Changer de dossier') : null,
-      dir ? h('button.btn.ghost.sm', { type: 'button', on: { click: async () => { await forgetFolder(room); render(); } } }, 'Déconnecter') : null),
+      dir ? h('button.btn.ghost.sm', { type: 'button', on: { click: async () => { await pickFolder(room).catch(() => null); redraw(); } } }, 'Changer de dossier') : null,
+      dir ? h('button.btn.ghost.sm', { type: 'button', on: { click: async () => { await forgetFolder(room); redraw(); } } }, 'Déconnecter') : null),
     help);
 }
 

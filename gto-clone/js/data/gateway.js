@@ -3,8 +3,9 @@
 // The folder handle is kept in IndexedDB so it survives a reload; the browser
 // still decides when to ask the user to allow access again.
 import { importFiles, getGateway, setGateway } from './datastore.js';
+import { SUFFIX } from '../auth.js';
 
-const DB = /[?&]test=1/.test(location.search) ? 'spotwise-gateway-test' : 'spotwise-gateway';
+const DB = (/[?&]test=1/.test(location.search) ? 'spotwise-gateway-test' : 'spotwise-gateway') + SUFFIX;
 const STORE = 'handles';
 
 function idb() {
