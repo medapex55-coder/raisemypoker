@@ -16,8 +16,11 @@ const FEATURES = [
 export function renderLanding(app, onSignedIn) {
   preload();
   let mode = 'login';
+  // The password is kept by the browser's own password manager, never by the site.
+  const canSave = !!window.PasswordCredential;
+  let savePassword = true;
   const card = h('section.landing-card', { 'aria-labelledby': 'landing-signin' });
-  const emailInput = h('input.text-input', { type: 'email', name: 'email', id: 'landing-email', autocomplete: 'email', required: true, placeholder: 'toi@exemple.com' });
+  const emailInput = h('input.text-input', { type: 'email', name: 'email', id: 'landing-email', autocomplete: 'username', required: true, placeholder: 'toi@exemple.com' });
 
   const draw = () => {
     const create = mode === 'create';
@@ -35,13 +38,19 @@ export function renderLanding(app, onSignedIn) {
       busy();
       const values = { name: name.value, email: emailInput.value, password: password.value };
       try {
-        await (create ? createAccount(values) : signInEmail(values));
+        const user = await (create ? createAccount(values) : signInEmail(values));
+        if (canSave && savePassword) {
+          try { await navigator.credentials.store(new window.PasswordCredential({ id: user.email, password: values.password, name: user.name })); } catch { /* refused: signed in all the same */ }
+        }
         onSignedIn(create);
       } catch (err) { fail(err); }
     } } },
       create ? field('Nom', name) : null,
       field('E-mail', emailInput),
       field(create ? `Mot de passe (${MIN_PASSWORD} caractères minimum)` : 'Mot de passe', password),
+      canSave
+        ? h('label.landing-check', h('input', { type: 'checkbox', checked: savePassword, on: { change: (e) => { savePassword = e.target.checked; } } }), 'Enregistrer mon mot de passe')
+        : h('p.muted.small', 'Ton navigateur peut enregistrer ce mot de passe : accepte sa proposition après la connexion.'),
       error,
       submit);
 

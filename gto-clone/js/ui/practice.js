@@ -4,11 +4,11 @@ import { COMBOS, CLASSES, CLASS_OF_COMBO, comboIndex, comboStr, cardStr } from '
 import { evalHand, catFr } from '../engine/evaluator.js';
 import { pickWeighted } from '../engine/rng.js';
 import {
-  POS, STREETS, initialState, applyAction, dealBoard, foldTo, legalActions, actionLabel, actionRole,
+  POS, STREETS, rank, tableSeats, initialState, applyAction, dealBoard, foldTo, legalActions, actionLabel, actionRole,
   aggression, pot, remaining, alive, toCallOf, STACKS, anteOf,
 } from '../engine/game.js';
 import { analyze, comboFreqs, comboEVs, classSummary, chartCode, chartCodeAt, chartBlend, getOpenStyle, rangesOf, chartDepthFor, bbChart, bbCode, pushFoldSpot, liveLine, chartStack } from '../engine/strategy.js';
-import { saveSession, uid, getSettings, getProgress } from '../store.js';
+import { saveSession, uid, getSettings, getProgress, tableSize } from '../store.js';
 import { practiceSpotKey, studyLink, spotState } from '../data/leaks.js';
 import { markSlotDone } from '../data/program.js';
 import { recordDecision, recordSession, today, DAILY_GOAL, levelOf } from '../data/progress.js';
@@ -24,7 +24,7 @@ export const DRILLS = [
   { id: 'srp', name: 'BTN vs BB au flop', icon: '🎯', desc: 'Pot relancé une fois, première décision au flop.', heroes: [3, 5], mode: 'spot' },
   { id: 'postflop', name: 'Postflop', icon: '🃏', desc: 'Pot relancé ou 3-bet : joue flop, turn et river jusqu\'à la fin du coup.', heroes: [0, 1, 2, 3, 4, 5], mode: 'full' },
   { id: 'multiway', name: 'Multiway', icon: '👥', desc: 'Un open payé par plusieurs joueurs : joue le coup à 3 ou 4 dès le flop.', heroes: [0, 1, 2, 3, 4, 5], mode: 'full' },
-  { id: 'full', name: 'Mains complètes', icon: '♠️', desc: 'À six joueurs, de la donne jusqu\'à l\'abattage.', heroes: [0, 1, 2, 3, 4, 5], mode: 'full' },
+  { id: 'full', name: 'Mains complètes', icon: '♠️', desc: 'À toute la table, de la donne jusqu\'à l\'abattage.', heroes: [0, 1, 2, 3, 4, 5], mode: 'full' },
   { id: 'mix', name: 'Spots aléatoires', icon: '🎲', desc: 'Aucun réglage : sur 10 mains, un mélange d\'ouvertures, de défenses, de 3-bets, de BB, de postflop et de multiway, positions et stacks au hasard.', heroes: [0, 1, 2, 3, 4, 5], mode: 'mix' },
   { id: 'tournament', name: 'Tournoi', icon: '🏆', desc: 'Un vrai tournoi : prize pool, blindes qui montent, bulle, ICM, élimination. Une note et un récap à la fin.', heroes: [0, 1, 2, 3, 4, 5], mode: 'full' },
   // Launched from Programme only: the spots to fix from Leakfinder.
@@ -43,7 +43,7 @@ export const LEVELS = [
 // (vs 3-bet), the opener the BB defends against (BB charts: the seats its depth has charts for).
 // (postflop, multiway: the villain is a player in the pot with you).
 const VILLAINS = { vsopen: [0, 1, 2, 3, 4], vs3bet: [1, 2, 3, 4, 5], bb50: [0, 1, 2, 3, 4], postflop: [0, 1, 2, 3, 4, 5], multiway: [0, 1, 2, 3, 4, 5] };
-const villainOk = (drill, hero, v) => (drill === 'vsopen' ? v < hero : drill === 'vs3bet' ? v > hero : v !== hero);
+const villainOk = (drill, hero, v) => (drill === 'vsopen' ? rank(v) < rank(hero) : drill === 'vs3bet' ? rank(v) > rank(hero) : v !== hero);
 const CLASH = {
   vsopen: 'Le vilain doit parler avant toi : choisis une position plus tôt.',
   vs3bet: 'Le vilain doit parler après toi : choisis une position plus tard.',
@@ -52,7 +52,7 @@ const CLASH = {
 const NO_VILLAIN = {
   rfi: 'Personne n\'a encore joué : tu ouvres face à toute la table. Pour cibler un vilain, choisis « Face à un open » ou « Face à un 3-bet ».',
   srp: 'Toujours BTN contre BB : le vilain est l\'autre joueur.',
-  full: 'Main complète à six : tous les joueurs sont là.',
+  full: 'Main complète : tous les joueurs sont là.',
 };
 const COVERS = [{ value: 'equal', label: 'Stacks égaux' }, { value: 'hero', label: 'Tu couvres' }, { value: 'villain', label: 'Le vilain te couvre' }];
 // cfg.big: the hero covers everyone; cfg.short: everyone covers the hero.
@@ -88,10 +88,24 @@ const BB_DRILL = {
   25: { stack: 25, open: '2', note: 'open 2bb (SB 3bb)', spots: ['LJ', 'HJ', 'CO', 'BTN', 'SB', 'limp', 'limp3bet', 'limpshove'] },
   20: { stack: 20, open: '2', note: 'open 2bb', spots: ['LJ', 'HJ'] },
 };
-const bbDrill = (c) => BB_DRILL[c.bbDepth] || BB_DRILL[50];
+const seats = () => tableSeats(tableSize()); // the account's table, in preflop order
+const before = (a, b) => rank(a) < rank(b); // a speaks before b preflop
+// At 3-max only the opens of the seats dealt in; a depth left with none plays 25bb.
+const inPlay = (d) => ({ ...d, spots: d.spots.filter((s) => s.startsWith('limp') || seats().includes(POS.indexOf(s))) });
+const bbDrill = (c) => { const d = inPlay(BB_DRILL[c.bbDepth] || BB_DRILL[50]); return d.spots.length ? d : inPlay(BB_DRILL[25]); };
+// The hero seats of a drill at the account's table size. A seat before the LJ
+// does what the LJ does; nobody can face an open from the first seat.
+const heroSeats = (drill) => seats().filter((p, i) => (drill.id === 'vsopen' ? i > 0 : drill.heroes.includes(p >= 6 ? 0 : p)));
 const SB_SPOT = (s) => s === 'SB' || s.startsWith('limp');
-const villainsOf = (c) => (c.drill === 'bb50' ? [0, 1, 2, 3, 4].filter((p) => bbDrill(c).spots.some((s) => (p === 4 ? SB_SPOT(s) : s === POS[p]))) : VILLAINS[c.drill]);
-const gameCfg = (c) => c.drill === 'bb50' ? { stack: bbDrill(c).stack, open: bbDrill(c).open, ko: false, stage: '100', multiway: false } : ({ stack: c.stack, open: c.open, ko: c.format === 'ko', stage: c.stage, multiway: c.drill === 'multiway' || (c.drill === 'full' && c.multiway) });
+// Where the villain can sit at this table (VILLAINS above says it for 6-max).
+function villainsOf(c) {
+  if (c.drill === 'bb50') return seats().filter((p) => p !== 5 && bbDrill(c).spots.some((s) => (p === 4 ? SB_SPOT(s) : s === POS[p])));
+  if (!VILLAINS[c.drill]) return undefined;
+  if (c.drill === 'vsopen') return seats().filter((p) => p !== 5);
+  return c.drill === 'vs3bet' ? seats().slice(1) : seats();
+}
+const sized = () => (tableSize() === 6 ? {} : { seats: tableSize() });
+const gameCfg = (c) => c.drill === 'bb50' ? { stack: bbDrill(c).stack, open: bbDrill(c).open, ko: false, stage: '100', multiway: false, ...sized() } : ({ stack: c.stack, open: c.open, ko: c.format === 'ko', stage: c.stage, multiway: c.drill === 'multiway' || (c.drill === 'full' && c.multiway), ...sized() });
 
 const P = {
   cfg: { ...DEFAULT_CFG },
@@ -132,7 +146,7 @@ function setupView() {
   const tour = c.drill === 'tournament';
   const mix = c.drill === 'mix' || tour; // no spot to choose
   return h('div.setup',
-    h('div.setup-head', h('h1', 'Entraînement'), h('p.muted', 'Choisis un exercice, joue le spot et compare ton choix à la stratégie. La référence est la même que dans Étude : tes charts quand il y en a un pour le spot, sinon le modèle RaiseMyPoker.')),
+    h('div.setup-head', h('h1', 'Entraînement'), h('p.muted', 'Choisis un exercice, joue le spot et compare ton choix à la stratégie. La référence est la même que dans Étude : tes charts quand il y en a un pour le spot, sinon le modèle RaiseMyPoker.'), tableSize() !== 6 ? h('p.muted.small', `Format ${tableSize() === 9 ? 'full ring' : tableSize() + '-max'} : le tournoi reste en 6-max.`) : null),
     t ? h('section.panel.target-spot',
       h('div.row.between', h('div', h('div.small.muted', '🎯 Spot à corriger, ouvert depuis Leakfinder'), h('h2', t.title)),
         h('button.btn.ghost.sm', { type: 'button', on: { click: () => set('drill')('rfi') } }, 'Choisir un autre exercice')),
@@ -146,7 +160,7 @@ function setupView() {
       field('Difficulté', h('div', Segmented('Difficulté', LEVELS.map(({ value, label }) => ({ value, label })), c.level, set('level')), h('p.small.muted', level.desc))),
       tour ? tourFields(c, field) : null,
       c.drill === 'mix' ? field('Spots', h('p.small.muted', 'Tout est tiré au hasard à chaque main : le type de spot (sur 10 mains : 2 ouvertures, 2 face à un open, 1 défense BB, 1 face à un 3-bet, 1 BTN vs BB au flop, 1 postflop, 1 multiway, 1 main complète), ta position, le vilain, le stack, la taille d\'open, le format et le field.')) : null,
-      t || mix ? null : field('Ta position', Segmented('Position', [{ value: 'any', label: 'Toutes' }, ...drill.heroes.map((p) => ({ value: p, label: POS[p] }))], c.hero, set('hero'))),
+      t || mix ? null : field('Ta position', Segmented('Position', [{ value: 'any', label: 'Toutes' }, ...heroSeats(drill).map((p) => ({ value: p, label: POS[p] }))], c.hero, set('hero'))),
       t || mix ? null : field('Position du vilain', villains
         ? h('div', Segmented('Position du vilain', [{ value: 'any', label: 'Toutes' }, ...villains.map((p) => ({ value: p, label: POS[p] }))], c.villain, set('villain')),
           clash ? h('p.small.neg', CLASH[c.drill]) : null)
@@ -278,10 +292,10 @@ function aggrAct(st) {
 function flopLine(st0, kind, heroPick, villain = null) {
   // Seats that must be in the pot: the hero (when fixed) and the villain.
   const need = [heroPick, villain].filter((p) => p !== 'any' && p != null);
-  const first = need.length ? Math.min(...need) : 5;
+  const first = need.length ? need.reduce((a, b) => (before(b, a) ? b : a)) : 5; // the earliest of them
   for (let tries = 0; tries < 60; tries++) {
     let st = st0;
-    const openers = (kind === 'multiway' ? [0, 1, 2, 3] : [0, 1, 2, 3, 4]).filter((p) => p <= first);
+    const openers = seats().filter((p) => p !== 5 && (kind !== 'multiway' || p !== 4) && !before(first, p));
     if (!openers.length) return null;
     // Heads-up with both seats known: the earlier one opens, the later one calls.
     const opener = kind !== 'multiway' && need.length === 2 ? first : rand(openers);
@@ -291,9 +305,9 @@ function flopLine(st0, kind, heroPick, villain = null) {
     st = applyAction(st, open);
     let inPot = [opener];
     if (kind === 'multiway') {
-      const later = [opener + 1, opener + 2, opener + 3, opener + 4, opener + 5].filter((p) => p <= 5);
+      const later = seats().filter((p) => before(opener, p));
       const want = new Set([rand(later), rand(later), ...(Math.random() < 0.5 ? [5] : []), ...need.filter((p) => p !== opener)]);
-      for (let guard = 0; guard < 8 && !st.needBoard && !st.terminal; guard++) {
+      for (let guard = 0; guard < 12 && !st.needBoard && !st.terminal; guard++) {
         const p = st.toAct;
         const a = want.has(p) ? actOf(st, 'call', 'check') : actOf(st, 'fold', 'check');
         st = applyAction(st, a);
@@ -301,8 +315,8 @@ function flopLine(st0, kind, heroPick, villain = null) {
       }
       if (inPot.length < 3) continue;
     } else {
-      const later = need.filter((p) => p > opener);
-      const caller = later.length ? later[0] : rand([1, 2, 3, 4, 5].filter((p) => p > opener));
+      const later = need.filter((p) => before(opener, p));
+      const caller = later.length ? later[0] : rand(seats().filter((p) => before(opener, p)));
       st = foldTo(st, caller);
       if (Math.random() < 0.3) {
         const three = actOf(st, 'raise');
@@ -369,11 +383,11 @@ function spotLine(id, c, st, hero, vil) {
       st = st && foldTo(st, 5);
     }
   } else if (id === 'vsopen') {
-    const opener = vil ?? rand([0, 1, 2, 3, 4].filter((p) => p < hero));
+    const opener = vil ?? rand(seats().filter((p) => p !== 5 && before(p, hero)));
     st = aggr(foldTo(st, opener)); // short: the opener shoves
     st = st && foldTo(st, hero);
   } else if (id === 'vs3bet') {
-    const villain = vil ?? rand([1, 2, 3, 4, 5].filter((p) => p > hero));
+    const villain = vil ?? rand(seats().filter((p) => before(hero, p)));
     st = take(foldTo(st, hero), 'raise');
     st = aggr(st && foldTo(st, villain));
   } else if (id === 'srp') {
@@ -397,13 +411,14 @@ function dealHand() {
   const drill = DRILLS.find((d) => d.id === c.drill);
   // A chosen villain seat narrows the hero seats it works with.
   const vil = villainsOf(c)?.includes(c.villain) ? c.villain : null;
-  const heroes = drill.heroes.filter((p) => vil == null || villainOk(drill.id, p, vil));
-  let hero = c.hero === 'any' ? rand(heroes) : c.hero;
+  const heroes = heroSeats(drill).filter((p) => vil == null || villainOk(drill.id, p, vil));
+  const wanted = c.hero !== 'any' && heroSeats(drill).includes(c.hero) ? c.hero : 'any';
+  let hero = wanted === 'any' ? rand(heroes) : wanted;
   // Programme: the spot (and its stack, open size, format) comes from Leakfinder.
   const prog = SPOT_DRILLS.has(drill.id) ? programSpot() : null;
   if (prog) hero = prog.st.toAct;
   const game = prog ? prog.st.cfg : { ...gameCfg(c), ...coverCfg(c.cover, hero) };
-  const hand = { hero, hands: Array(6).fill(null), boardCards: [], st: initialState(game), decisions: [], over: false, mode: drill.mode, result: null, spotTitle: prog?.title, drill: drill.id };
+  const hand = { hero, hands: initialState(game).folded.map(() => null), boardCards: [], st: initialState(game), decisions: [], over: false, mode: drill.mode, result: null, spotTitle: prog?.title, drill: drill.id };
   P.feedback = null;
   P.hand = hand;
   let st = initialState(game);
@@ -412,11 +427,11 @@ function dealHand() {
   }
   if (drill.id === 'postflop' || drill.id === 'multiway') {
     // With a covering option the hero seat must be fixed before the line.
-    let line = flopLine(st, drill.id, c.cover !== 'equal' ? hero : c.hero, vil);
+    let line = flopLine(st, drill.id, c.cover !== 'equal' ? hero : wanted, vil);
     if (!line && P.cfg.drill === 'mix') { // random stack too short for this line: deal it at 100bb
       c = { ...c, stack: 100 };
       st = initialState({ ...gameCfg(c), ...coverCfg(c.cover, hero) });
-      line = flopLine(st, drill.id, c.cover !== 'equal' ? hero : c.hero, vil);
+      line = flopLine(st, drill.id, c.cover !== 'equal' ? hero : wanted, vil);
     }
     if (!line) { P.session.hands++; hand.over = true; hand.result = c.stack <= 15 ? `À ${c.stack}bb, la stratégie joue tapis ou fold avant le flop : il n'y a pas de spot postflop. Choisis 20bb ou plus.` : 'Spot impossible à ces réglages : change le stack ou la position.'; render(); return; }
     hand.hero = hero = line.hero;
@@ -428,7 +443,7 @@ function dealHand() {
   }
   if (drill.id === 'full') {
     const deck = shuffledDeck();
-    for (let p = 0; p < 6; p++) hand.hands[p] = [deck.pop(), deck.pop()].sort((a, b) => b - a);
+    for (let p = 0; p < hand.hands.length; p++) hand.hands[p] = [deck.pop(), deck.pop()].sort((a, b) => b - a);
     hand.boardCards = deck.slice(0, 5);
     hand.st = st;
     P.session.hands++;
@@ -701,7 +716,12 @@ function continueAfterFeedback() {
 }
 
 // ---------- views ----------
-const SEAT_SPOTS = [[50, 92], [9, 70], [9, 26], [50, 6], [91, 26], [91, 70]]; // % positions, hero first
+// % positions, hero first, by number of seats.
+const SEAT_SPOTS = {
+  6: [[50, 92], [9, 70], [9, 26], [50, 6], [91, 26], [91, 70]],
+  8: [[50, 92], [17, 83], [7, 50], [17, 15], [50, 6], [83, 15], [93, 50], [83, 83]],
+  9: [[50, 92], [19, 85], [7, 58], [11, 25], [31, 5], [69, 5], [89, 25], [93, 58], [81, 85]],
+};
 
 function tableView() {
   const hand = P.hand;
@@ -709,10 +729,15 @@ function tableView() {
   // st.street already moved on while the next card waits to be dealt.
   const street = st.needBoard ? st.street - 1 : st.street;
   const showAll = hand.over && (hand.showdown || hand.mode === 'spot');
-  const seats = POS.flatMap((_, k) => {
-    const p = (hand.hero + k) % 6;
+  // Around the table in speaking order, the hero at the bottom. A 3-max table
+  // keeps the 6-max spots and leaves the others empty.
+  const order = tableSeats(st.folded.length), mine = order.indexOf(hand.hero);
+  const spotsXY = SEAT_SPOTS[order.length];
+  const places = order.flatMap((_, k) => {
+    const p = order[(mine + k) % order.length];
     if (hand.tour && hand.tour.seats[p] == null) return []; // empty seat at a short table
-    const [x, y] = SEAT_SPOTS[k];
+    if (st.cfg.seats === 3 && p < 3) return []; // 3-max: no LJ, HJ or CO at the table
+    const [x, y] = spotsXY[k];
     const folded = st.folded[p];
     const cards = hand.hands[p];
     const faceUp = p === hand.hero || (showAll && !folded && cards);
@@ -755,10 +780,10 @@ function tableView() {
       P.cfg.timebank && myTurn ? h('span.timer', P.timeLeft + 's') : null,
       h('span.grow'), h('button.btn.ghost.sm', { type: 'button', on: { click: () => endSession() } }, P.tour ? 'Abandonner le tournoi' : 'Terminer la session')),
     P.tour ? tourHud(P.tour) : null,
-    h('div.felt-wrap', h('div.felt',
+    h('div.felt-wrap', h(order.length > 6 ? 'div.felt.big' : 'div.felt',
       h('div.felt-center', h('div.board', st.board.map((c) => PlayingCard(c, 'md'))), h('div.pot', 'Pot ', h('strong', num(pot(st)) + 'bb')),
         hand.result ? h('div.result', hand.result) : null),
-      seats)),
+      places)),
     h('div.action-bar', { role: 'group', 'aria-label': 'Tes actions' }, bar),
     P.session.handsLog.length ? h('section.panel.played-hands', h('div.panel-title', 'Mains jouées'),
       h('div.hand-list', P.session.handsLog.slice(0, 15).map((log, k) => HandRow(log, () => showHandReplay(log, `Main ${P.session.handsLog.length - k}`))))) : null);

@@ -14,10 +14,13 @@ import { startAutoSync } from './data/gateway.js';
 import { PlayerChip } from './ui/gamify.js';
 import { renderLanding } from './ui/landing.js';
 import { renderAccount } from './ui/account.js';
+import { renderWelcome } from './ui/welcome.js';
+import { applyTheme } from './theme.js';
 import { getUser, needsSignIn, signOut } from './auth.js';
 
 setOpenStyle(getSettings().openStyle || 'standard');
 setSiteCharts(getSettings().baseCharts !== 'mine');
+applyTheme(getSettings().theme);
 if (!needsSignIn()) startAutoSync();
 
 const ROUTES = {
@@ -29,6 +32,7 @@ const ROUTES = {
   program: { label: 'Programme', icon: '📅', render: renderProgram },
   analysis: { label: 'Analyse de main', icon: '🔬', render: renderAnalysis },
   account: { label: 'Mon compte', render: renderAccount, hidden: true },
+  welcome: { label: 'Bienvenue', render: renderWelcome, hidden: true, bare: true },
   design: { label: 'Design', render: renderDesign, hidden: true },
 };
 
@@ -41,7 +45,7 @@ function route() {
     current = null;
     document.querySelectorAll('.overlay').forEach((o) => o.remove());
     // Signing in changes which data is read: reload once the session is stored.
-    return renderLanding(app, (isNew) => { history.replaceState(null, '', isNew ? '#/account' : '#/study'); location.reload(); });
+    return renderLanding(app, (isNew) => { history.replaceState(null, '', isNew ? '#/welcome' : '#/study'); location.reload(); });
   }
   const name = (location.hash.match(/^#\/(\w+)/) || [])[1] || 'study';
   const r = ROUTES[name] ? name : 'study';
@@ -49,7 +53,7 @@ function route() {
   current = r;
   document.querySelectorAll('.overlay').forEach((o) => o.remove()); // a link inside a dialog leaves it
   const main = h('main#view', { tabindex: '-1' });
-  mount(app, topNav(r), main);
+  if (ROUTES[r].bare) mount(app, main); else mount(app, topNav(r), main);
   ROUTES[r].render(main);
   document.title = `${ROUTES[r].label} · RaiseMyPoker`;
 }

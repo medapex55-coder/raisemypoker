@@ -4,7 +4,15 @@
 // cfg.multiway is set; limped pots can always be multiway.
 import { cardStr } from './cards.js';
 
-export const POS = ['LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
+// Seats 0..5 are the 6-max table. The early seats of bigger tables are added
+// after them, so these six indices never change: 6 sits just before the LJ,
+// then 7, then 8 (8-max uses 6 and 7, full ring all three).
+export const POS = ['LJ', 'HJ', 'CO', 'BTN', 'SB', 'BB', 'MP', 'UTG+1', 'UTG'];
+// Preflop speaking order: a lower rank speaks first.
+export const rank = (p) => (p >= 6 ? 5 - p : p);
+// The seats dealt in at a table size (3, 6, 8 or 9), in preflop order.
+export const tableSeats = (size) => (size === 3 ? [3, 4, 5] : [8, 7, 6, 0, 1, 2, 3, 4, 5].filter((p) => p < (size || 6)));
+const seatCount = (cfg) => (cfg.stage !== 'hu' && (cfg.seats === 8 || cfg.seats === 9) ? cfg.seats : 6);
 export const STACKS = [200, 100, 80, 70, 50, 40, 30, 25, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10];
 export const OPEN_SIZES = ['limp', '2', '2.5', '4.5']; // '2.5' means the SB opens 3.5, '2' the SB opens 3
 // Tournament stage = how much of the field is left. 'hu' is heads-up: only the
@@ -13,25 +21,28 @@ export const STAGES = ['100', '50', '25', '10', 'semi', 'ft', 'hu'];
 export const DEFAULT_CFG = Object.freeze({ stack: 100, open: '2.5', ko: false, stage: '100' });
 export const SHOVE_STACK = 25; // at or below this depth, preflop all-in is always an option (the 25bb charts use it)
 export const STREETS = ['Preflop', 'Flop', 'Turn', 'River'];
-const POSTFLOP_ORDER = [4, 5, 0, 1, 2, 3]; // SB first
+const POSTFLOP_ORDER = [4, 5, 8, 7, 6, 0, 1, 2, 3]; // SB first
 const HU_POSTFLOP_ORDER = [5, 4, 0, 1, 2, 3]; // heads-up: the SB has the button and acts last
 export const isHU = (st) => st.cfg.stage === 'hu';
-const postflopOrder = (st) => (isHU(st) ? HU_POSTFLOP_ORDER : POSTFLOP_ORDER);
+const postflopOrder = (st) => (isHU(st) ? HU_POSTFLOP_ORDER : POSTFLOP_ORDER.filter((p) => p < st.folded.length));
 
 const round = (x) => Math.round(x * 10) / 10;
 
 export function initialState(cfg = DEFAULT_CFG) {
   const hu = cfg.stage === 'hu';
+  const three = !hu && cfg.seats === 3; // 3-max: only the BTN, SB and BB are dealt in
+  const n = seatCount(cfg);
+  const blinds = () => Array.from({ length: n }, (_, i) => (i === 4 ? 0.5 : i === 5 ? 1 : 0));
   return {
     cfg,
     limpers: [],
     street: 0,
     board: [],
-    invested: [0, 0, 0, 0, 0.5, 1],
-    streetBet: [0, 0, 0, 0, 0.5, 1],
-    folded: hu ? [true, true, true, true, false, false] : [false, false, false, false, false, false],
-    acted: [false, false, false, false, false, false],
-    toAct: hu ? 4 : 0,
+    invested: blinds(),
+    streetBet: blinds(),
+    folded: Array.from({ length: n }, (_, i) => (hu ? i < 4 : three && i < 3)),
+    acted: Array(n).fill(false),
+    toAct: hu ? 4 : three ? 3 : tableSeats(n)[0],
     currentBet: 1,
     raiseLevel: 0,
     streetRaises: 0,
@@ -61,7 +72,7 @@ const clone = (st) => ({
 export const anteOf = (cfg) => cfg.ante ?? 1;
 export const pot = (st) => st.invested.reduce((a, b) => a + b, 0) + anteOf(st.cfg);
 export const remaining = (st, p) => st.cfg.stack - st.invested[p] - (p === 5 ? anteOf(st.cfg) : 0);
-export const alive = (st) => POS.map((_, i) => i).filter((i) => !st.folded[i]);
+export const alive = (st) => st.folded.map((_, i) => i).filter((i) => !st.folded[i]);
 export const toCallOf = (st, p) => Math.max(0, Math.min(st.currentBet - st.streetBet[p], remaining(st, p)));
 
 export function opponentOf(st, p) {
@@ -186,10 +197,10 @@ export function legalActions(st) {
 }
 
 function nextActor(st, from) {
-  const order = st.street === 0 ? [0, 1, 2, 3, 4, 5] : postflopOrder(st);
+  const order = st.street === 0 ? tableSeats(st.folded.length) : postflopOrder(st);
   const start = order.indexOf(from);
-  for (let k = 1; k <= 6; k++) {
-    const p = order[(start + k) % 6];
+  for (let k = 1; k <= order.length; k++) {
+    const p = order[(start + k) % order.length];
     if (st.folded[p] || remaining(st, p) <= 0) continue;
     if (!st.acted[p] || st.streetBet[p] < st.currentBet) return p;
   }
@@ -200,8 +211,8 @@ function endStreet(st) {
   const live = alive(st);
   st.prevAggr = st.lastAggr;
   st.street += 1;
-  st.streetBet = [0, 0, 0, 0, 0, 0];
-  st.acted = [false, false, false, false, false, false];
+  st.streetBet = st.folded.map(() => 0);
+  st.acted = st.folded.map(() => false);
   st.currentBet = 0;
   st.streetRaises = 0;
   st.lastAggr = -1;
@@ -240,7 +251,7 @@ export function applyAction(st0, act) {
   // calls or re-raises (the raiser and that player stay in), unless the spot
   // allows multiway pots (cfg.multiway): then everyone may still call.
   if (st.street === 0 && !st.locked && wasOpen && act.type !== 'fold') {
-    const others = POS.map((_, i) => i).filter((i) => i !== p && i !== prevAggr && !st.folded[i]);
+    const others = alive(st).filter((i) => i !== p && i !== prevAggr);
     // Multiway, those players stay in: mark the state, it differs from the heads-up one.
     if (st.cfg.multiway) { if (others.length) st.mw = true; } else {
       others.forEach((i) => { st.folded[i] = true; });
@@ -295,7 +306,7 @@ export function actionKey(act) {
 }
 
 export function stateKey(st) {
-  const fmt = (st.cfg.ko ? '/ko' : '') + (st.cfg.stage && st.cfg.stage !== '100' ? '/' + st.cfg.stage : '') + (st.cfg.bf != null ? '/bf' + st.cfg.bf.toFixed(3) : '');
+  const fmt = (st.cfg.seats && st.cfg.seats !== 6 ? '/' + st.cfg.seats + 'max' : '') + (st.cfg.ko ? '/ko' : '') + (st.cfg.stage && st.cfg.stage !== '100' ? '/' + st.cfg.stage : '') + (st.cfg.bf != null ? '/bf' + st.cfg.bf.toFixed(3) : '');
   const pl = st.cfg.players ? '/p' + JSON.stringify(st.cfg.players) : '';
   const cov = st.cfg.big != null ? '/big' + st.cfg.big : st.cfg.short != null ? '/short' + st.cfg.short : '';
   // Each seat's stack (the charts are read at the lowest one still in the hand).

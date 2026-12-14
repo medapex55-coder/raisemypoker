@@ -14,12 +14,12 @@ const DAY = 86400e3;
 
 // Built-in slot types, in their fixed colour order; custom ones follow.
 export const BUILTIN_TYPES = [
-  { id: 'grind', name: 'Grind', icon: '🃏', color: '#5aa9ff' },
-  { id: 'train', name: 'Entraînement', icon: '🎯', color: '#a78bfa' },
-  { id: 'study', name: 'Étude / révision', icon: '📚', color: '#f472b6' },
+  { id: 'grind', name: 'Grind', icon: '🃏', color: '#86b4cc' },
+  { id: 'train', name: 'Entraînement', icon: '🎯', color: '#d9b24c' },
+  { id: 'study', name: 'Étude / révision', icon: '📚', color: '#c98a5c' },
 ];
-export const CUSTOM_COLORS = ['#34d399', '#fbbf24', '#fb923c', '#22d3ee', '#94a3b8'];
-const OTHER = { id: 'other', name: 'Autre', icon: '•', color: '#94a3b8' };
+export const CUSTOM_COLORS = ['#a3c46c', '#f3dc99', '#d9774a', '#7fb8a4', '#b0a08c'];
+const OTHER = { id: 'other', name: 'Autre', icon: '•', color: '#b0a08c' };
 export const allTypes = (cats = getCategories()) => [...BUILTIN_TYPES, ...cats.map((c) => ({ icon: '•', ...c }))];
 export const typeOf = (id, cats) => allTypes(cats).find((t) => t.id === id) || OTHER;
 

@@ -4,6 +4,7 @@ import { h, mount, toast } from './dom.js';
 import { Segmented } from './components.js';
 import { gatewayPanel } from './mydata.js';
 import { openChartImport } from './chart-import.js';
+import { formatPicker, themePicker } from './welcome.js';
 import { getUser } from '../auth.js';
 import { getSettings, setSetting } from '../store.js';
 import { getScreenNames, setScreenNames } from '../data/datastore.js';
@@ -18,6 +19,7 @@ export function renderAccount(el) {
     mount(el, h('div.data-page.account-page',
       h('h1', 'Mon compte'),
       h('p.muted', u?.email ? `${u.name} · ${u.email}` : 'Utilisation sans compte', '. Ces réglages et tes données restent dans ce navigateur.'),
+      h('section.panel', h('div.panel-title', 'Format et couleurs'), formatPicker(draw), themePicker(draw)),
       h('section.panel', h('div.panel-title', '1. Tes charts'),
         h('p.small', count ? `${count} charte${count > 1 ? 's' : ''} importée${count > 1 ? 's' : ''}. Elles passent avant les charts de base.` : 'Aucune charte importée pour l\'instant.'),
         h('div.field', h('div.field-label', 'Charts de base'), Segmented('Charts de base', [{ value: 'mine', label: 'Génériques' }, { value: 'site', label: 'Celles du site' }], getSettings().baseCharts, (v) => { setSetting('baseCharts', v); setSiteCharts(v === 'site'); draw(); })),

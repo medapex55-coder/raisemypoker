@@ -9,7 +9,7 @@ const MAX_HAND_LOGS = 300; // replayable hands kept across all sessions
 export const EMPTY_PROGRESS = () => ({ xp: 0, days: {}, badges: {}, bestCombo: 0, counts: { decisions: 0, postflop: 0, multiway: 0, ko: 0 } });
 
 const DEFAULT = {
-  settings: { units: 'bb', gridMode: 'full', cellNumbers: false, fourColor: true, openStyle: 'standard', baseCharts: SUFFIX ? 'mine' : 'site' },
+  settings: { units: 'bb', gridMode: 'full', cellNumbers: false, fourColor: true, openStyle: 'standard', baseCharts: SUFFIX ? 'mine' : 'site', theme: 'or', tableSize: 6 },
   sessions: [],
   drills: [],
   progress: EMPTY_PROGRESS(),
@@ -83,3 +83,6 @@ export const getAgenda = () => state.program.agenda || null;
 export function saveAgenda(agenda) { state.program = { ...state.program, agenda }; save(); emit(); }
 
 export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+
+// The account's table size: 3, 6, 8 or 9 players.
+export const tableSize = () => ([3, 8, 9].includes(state.settings.tableSize) ? state.settings.tableSize : 6);

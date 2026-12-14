@@ -4,7 +4,7 @@ import { CLASSES, COMBOS, cardStr, parseCard } from '../engine/cards.js';
 import { MADE, DRAWS, catFr } from '../engine/evaluator.js';
 import { weightedMean } from '../engine/equity.js';
 import {
-  POS, STREETS, replay, applyAction, dealBoard, foldTo, legalActions, actionLabel, actionRole,
+  POS, STREETS, rank, tableSeats, replay, applyAction, dealBoard, foldTo, legalActions, actionLabel, actionRole,
   aggression, pot, toCallOf, remaining, opponentOf, alive, actionKey, stateKey, STACKS, OPEN_SIZES, DEFAULT_CFG, STAGES, seatCfg,
 } from '../engine/game.js';
 
@@ -14,7 +14,7 @@ import {
   analyze, isCached, classSummary, comboFreqs, comboEVs, classAverage, rangeCombos,
   chartCode, chartCodeAt, openFreqs, chartBlend, getOpenStyle, setOpenStyle, chartDepthFor, bbChart, bbCode, bbFreqs, pushFoldSpot, chartStack,
 } from '../engine/strategy.js';
-import { getSettings, setSetting } from '../store.js';
+import { getSettings, setSetting, tableSize } from '../store.js';
 import { TAG_NAMES } from '../data/open-charts.js';
 import { solverPanel } from './solverpanel.js';
 import { decisionTree } from './decisiontree.js';
@@ -60,9 +60,16 @@ export function renderStudy(el) {
   const ic = parseList((q('ic') || '').replace(/-/g, ' ')), ip = parseList((q('ip') || '').replace(/-/g, ' '));
   if (ic.length >= 2 && ip.length) ui.icm = { custom: true, stacks: ic, payouts: ip };
   applyIcm();
+  // A link with a line says its table size (none: a 6-max line, from Leakfinder
+  // or an older link). Otherwise the account's size, starting over if it changed.
+  const before = ui.cfg.seats || 6;
+  ui.cfg = withSeats(ui.cfg, q('l') ? +q('n') || 6 : tableSize());
+  if (!q('l') && (ui.cfg.seats || 6) !== before) ui.history = [];
   if (q('l')) ui.history = decodeLine(q('l'));
   render();
 }
+
+const withSeats = (cfg, size) => ({ ...cfg, seats: size !== 6 && cfg.stage !== 'hu' ? size : undefined });
 
 // "25 30 18,5 40" or "25; 30; 18" -> numbers (a comma inside a number is a decimal comma).
 function parseList(s) {
@@ -83,6 +90,7 @@ function setHistory(hist) {
   ui.filterCat = null;
   ui.bucket = null;
   const params = [];
+  if (ui.cfg.seats) params.push('n=' + ui.cfg.seats);
   if (ui.cfg.stack !== DEFAULT_CFG.stack) params.push('s=' + ui.cfg.stack);
   if (ui.cfg.open !== DEFAULT_CFG.open) params.push('o=' + ui.cfg.open);
   if (ui.cfg.ko) params.push('f=ko');
@@ -99,7 +107,8 @@ function setHistory(hist) {
 function setCfg(patch) {
   const line = encodeLine(ui.history);
   const seatsChange = 'stage' in patch && (patch.stage === 'hu') !== (ui.cfg.stage === 'hu');
-  ui.cfg = { ...ui.cfg, ...patch };
+  // Leaving heads-up goes back to the account's table size.
+  ui.cfg = withSeats({ ...ui.cfg, ...patch }, seatsChange ? tableSize() : ui.cfg.seats || 6);
   setHistory(line && !seatsChange ? decodeLine(line) : []);
 }
 
@@ -193,16 +202,16 @@ function spotBar(st) {
       }, actionLabel(st, a, units))))));
     // Unopened pot: jump straight to a later position.
     if (st.street === 0 && st.raiseLevel === 0) {
-      for (let p = st.toAct + 1; p < 5; p++) {
+      for (const p of tableSeats(st.folded.length).filter((q) => q !== 5 && rank(q) > rank(st.toAct))) {
         chips.push(h('span.chip-wrap',
           h('button.chip.future', { type: 'button', title: `Fold jusqu'au ${POS[p]}`, on: { click: () => setHistory(foldTo(st, p).history) } }, POS[p]),
           dotsButton(p)));
       }
-      if (st.toAct < 5) chips.push(h('span.chip-wrap', h('span.chip.future', 'BB'), dotsButton(5)));
+      if (st.toAct !== 5) chips.push(h('span.chip-wrap', h('span.chip.future', 'BB'), dotsButton(5)));
     }
   }
   return h('header.spotbar',
-    h('div.spot-format', h('span.pill', ui.cfg.stage === 'hu' ? 'Heads-up' : '6-max'),
+    h('div.spot-format', h('span.pill', ui.cfg.stage === 'hu' ? 'Heads-up' : ui.cfg.seats === 9 ? 'Full ring' : `${ui.cfg.seats || 6}-max`),
       h('label.pick-field', 'Format',
         h('select', { 'aria-label': 'Format du tournoi', on: { change: (e) => setCfg({ ko: e.target.value === 'ko' }) } },
           [['classic', 'Classique'], ['ko', 'KO (bounty)']].map(([v, l]) => h('option', { value: v, selected: (v === 'ko') === !!ui.cfg.ko }, l)))),
@@ -520,7 +529,7 @@ function handDetail(node) {
   return box;
 }
 
-const isFirstIn = (node) => node.st.street === 0 && node.st.raiseLevel === 0 && node.actor <= 4 && node.st.cfg.stage !== 'hu';
+const isFirstIn = (node) => node.st.street === 0 && node.st.raiseLevel === 0 && node.actor !== 5 && node.st.cfg.stage !== 'hu';
 
 // Between two chart depths: which charts, and how much each one weighs.
 const blendNote = (b, stack) => h('p.small.muted', `Pas de chart à ${stack}bb : mélange de tes charts ${b.lo}bb (${Math.round((1 - b.t) * 100)} %) et ${b.hi}bb (${Math.round(b.t * 100)} %), main par main.`);
@@ -532,6 +541,8 @@ const OPEN_NAMES = { R: 'Raise', A: 'All-in', M: 'Limp', F: 'Fold', ...TAG_NAMES
 function chartPanel(node) {
   if (!isFirstIn(node) || pushFoldSpot(node.st)) return null;
   const p = node.actor;
+  if (p >= 6) return h('section.panel.chart-panel', { 'aria-label': 'Range d\'open' }, h('div.panel-title', `${POS[p]} first in`),
+    h('p.small.muted', 'Pas de chart pour cette position : elle ouvre les meilleures mains de la range LJ, en plus serré.'));
   const stack = chartStack(node.st), depth = chartDepthFor(p, stack), b = chartBlend(stack, p);
   const open = node.actions.find((a) => a.type === 'raise') || node.actions.find((a) => a.type === 'allin');
   const raiseLabel = open ? `Raise ${open.to}` : 'Limp (taille d\'open)';
@@ -614,6 +625,7 @@ function modelNote(node) {
 function chartMarks(node) {
   if (pushFoldSpot(node.st)) return null;
   if (isFirstIn(node)) {
+    if (node.actor >= 6) return null;
     if (chartBlend(chartStack(node.st), node.actor)) return null;
     return (i) => { const k = chartCode(node.actor, CLASSES[i], chartStack(node.st)); return 'LTXHam'.includes(k) ? k : null; };
   }
@@ -624,6 +636,7 @@ function chartMarks(node) {
 function chartNote(node, cls) {
   if (pushFoldSpot(node.st)) return null;
   if (isFirstIn(node)) {
+    if (node.actor >= 6) return null;
     const b = chartBlend(chartStack(node.st), node.actor);
     if (b) {
       const at = (d) => OPEN_NAMES[chartCodeAt(node.actor, cls, d)] || 'Fold';

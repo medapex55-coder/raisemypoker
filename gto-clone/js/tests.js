@@ -8,12 +8,12 @@ import { levelOf, streakOf } from './data/progress.js';
 import { playSessions, abi } from './data/playsessions.js';
 import { planSlots, overlaps, maxMinutes, weekStart, weekHours, weeksHistory, fmtHours } from './data/program.js';
 import { parseICS, toICS, googleLink, outlookLink } from './data/agenda.js';
-import { initialState, applyAction, legalActions, foldTo, dealBoard, replay, POS, alive, isIP, stateKey, pot, remaining } from './engine/game.js';
+import { initialState, applyAction, legalActions, foldTo, dealBoard, replay, POS, DEFAULT_CFG, alive, isIP, stateKey, pot, remaining } from './engine/game.js';
 import { solve, createSolver } from './engine/solver.js';
 import { createParallelSolver } from './engine/solver-parallel.js';
 import { actionKey as lockKey } from './engine/game.js';
 import { addSolution } from './engine/solutions.js';
-import { analyze, comboFreqs, overallFreqs, rangeCombos, setOpenStyle, rangeScale, bbChart, rangesOf, pushFoldSpot, liveLine, chartDepthFor, chartStack } from './engine/strategy.js';
+import { analyze, comboFreqs, overallFreqs, rangeCombos, setOpenStyle, rangeScale, bbChart, rangesOf, pushFoldSpot, liveLine, openFreqs, chartDepthFor, chartStack } from './engine/strategy.js';
 import { pushFoldNash, comboShare } from './engine/pushfold.js';
 import { parseChartText, addUserCharts, getUserCharts, clearUserCharts, TEMPLATE, guessSpot, spotFromText, userChartsReady, vsSeats, lineVillains, spotTitle } from './data/user-charts.js';
 import { idbGet } from './data/idb.js';
@@ -1897,6 +1897,23 @@ Total pot 100 | Rake 0
   assert(frame.contentWindow.location.hash === '#/practice' && doc().querySelector('.seat.hero .seat-plate strong').textContent === 'BTN', 'training on the spot');
   byRole('button', 'Terminer la session').click();
   ds.clearAll();
+});
+await test('U-TABLE', '8-max and full ring: seats, speaking order, early ranges tighter than the LJ', () => {
+  for (const n of [8, 9]) {
+    const cfg = { ...DEFAULT_CFG, seats: n };
+    let st = initialState(cfg);
+    const order = [];
+    while (!st.terminal) { order.push(POS[st.toAct]); st = applyAction(st, { type: 'fold' }); }
+    assert(order.join(' ') === (n === 9 ? 'UTG UTG+1 MP LJ HJ CO BTN SB' : 'UTG+1 MP LJ HJ CO BTN SB'), order.join(' '));
+    const width = (p) => CLASSES.reduce((a, c) => a + openFreqs(p, c, 100).raise * c.combos.length, 0);
+    assert(width(n - 1) < width(6) && width(6) < width(0), 'earlier seats open tighter');
+  }
+  let st = initialState({ ...DEFAULT_CFG, seats: 9 });
+  st = applyAction(st, legalActions(st).find((a) => a.type === 'raise'));
+  st = foldTo(st, 5);
+  st = applyAction(st, legalActions(st).find((a) => a.type === 'call'));
+  st = dealBoard(st, [0, 13, 26]);
+  assert(POS[st.toAct] === 'BB' && isIP(st, 8), 'BB acts first after the flop against UTG');
 });
 await test('X01', 'no uncaught errors during flows', () => assert(!errors.length, errors.join('; ')));
 await test('X02', 'every grid cell has an accessible name', async () => {

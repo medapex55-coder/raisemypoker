@@ -123,5 +123,5 @@ export function StatTile(label, value, sub) {
 }
 
 export function Logo() {
-  return h('span.logo', { 'aria-hidden': 'true', html: '<svg viewBox="0 0 24 24" width="22" height="22"><rect x="3" y="3" width="8" height="8" rx="2" fill="var(--act-bet-m)"/><rect x="13" y="3" width="8" height="8" rx="2" fill="var(--act-call)"/><rect x="3" y="13" width="8" height="8" rx="2" fill="var(--act-fold)"/><rect x="13" y="13" width="8" height="8" rx="2" fill="var(--accent)"/></svg>' });
+  return h('span.logo', { 'aria-hidden': 'true', html: '<svg viewBox="0 0 24 24" width="22" height="22"><rect x="3" y="3" width="8" height="8" rx="2" fill="var(--accent)"/><rect x="13" y="3" width="8" height="8" rx="2" fill="var(--accent-2)"/><rect x="3" y="13" width="8" height="8" rx="2" fill="var(--felt)"/><rect x="13" y="13" width="8" height="8" rx="2" fill="var(--accent-shade)"/></svg>' });
 }

@@ -17,7 +17,7 @@ import { stageBubbleFactor } from './icm.js';
 import { solutionAt, onSolution, clearSolutions } from './solutions.js';
 import { pushFoldNash, PUSH_FOLD_STACK } from './pushfold.js';
 import {
-  POS, legalActions, stateKey, replay, actionKey, pot, toCallOf, isIP, opponentOf, remaining, alive, SHOVE_STACK, isHU, seatCfg, jamOption,
+  POS, rank, legalActions, stateKey, replay, actionKey, pot, toCallOf, isIP, opponentOf, remaining, alive, SHOVE_STACK, isHU, seatCfg, jamOption,
 } from './game.js';
 
 // Tournament pressure. ICM: the bubble factor (BF) says how much more a chip
@@ -85,6 +85,7 @@ export const getOpenStyle = () => openStyle;
 export function setOpenStyle(s) {
   if (s === openStyle) return;
   openStyle = s;
+  early.clear();
   clearSolutions(); // clears the cache too
 }
 
@@ -127,6 +128,7 @@ export const usesSiteCharts = () => siteCharts;
 export function setSiteCharts(on) {
   if (!!on === siteCharts) return;
   siteCharts = !!on;
+  early.clear();
   clearSolutions(); // clears the cache too
 }
 const GENERIC_WIDTHS = { LJ: 0.17, HJ: 0.21, CO: 0.27, BTN: 0.43, SB: 0.45 };
@@ -173,9 +175,34 @@ export function chartCode(p, cls, stack = 100) {
 const mix = (a, b, t) => Object.fromEntries(['raise', 'limp', 'fold', 'jam'].map((k) => [k, (1 - t) * (a[k] || 0) + t * (b[k] || 0)]));
 // First-in frequencies of a hand: its chart, or the blend of the two charts around the stack.
 export function openFreqs(p, cls, stack) {
+  if (p >= 6) return earlyFreqs(p, cls, stack);
   const b = chartBlend(stack, p);
   if (!b) return codeFreqs(chartCode(p, cls, stack));
   return mix(codeFreqs(chartCodeAt(p, cls, b.lo)), codeFreqs(chartCodeAt(p, cls, b.hi)), b.t);
+}
+
+// The seats before the LJ (8-max and full ring) have no chart of their own:
+// they open the strongest part of the LJ's range, narrower the earlier they sit.
+const EARLY_SHARE = { 6: 0.85, 7: 0.72, 8: 0.6 };
+const early = new Map(); // seat|stack -> share kept of each hand class
+function earlyFreqs(p, cls, stack) {
+  const key = p + '|' + stack;
+  let kept = early.get(key);
+  if (!kept) {
+    const lj = CLASSES.map((c) => openFreqs(0, c, stack));
+    const mass = (c) => (lj[c.id].raise + lj[c.id].limp) * c.combos.length;
+    let left = CLASSES.reduce((a, c) => a + mass(c), 0) * EARLY_SHARE[p];
+    kept = new Float32Array(169);
+    for (const c of CLASSES.slice().sort((a, b) => PERCENTILE[a.id] - PERCENTILE[b.id])) {
+      const m = mass(c);
+      if (!m) continue;
+      kept[c.id] = clamp(left / m);
+      left -= m;
+    }
+    early.set(key, kept);
+  }
+  const f = openFreqs(0, cls, stack), k = kept[cls.id];
+  return { raise: f.raise * k, limp: f.limp * k, jam: (f.jam || 0) * k, fold: 1 - (f.raise + f.limp) * k };
 }
 
 // The BB's chart at one depth for this spot, or null: vs a limp from the SB,
@@ -285,12 +312,12 @@ function userSpotChart(st, near = false) {
     return ch;
   };
   let ch = null;
-  if (st.raiseLevel === 1 && !sbLimp && alive(st).every((i) => i === o || i >= p)) {
+  if (st.raiseLevel === 1 && !sbLimp && alive(st).every((i) => i === o || rank(i) >= rank(p))) {
     if (remaining(st, o) <= 0) ch = look('shove');
     else if (p !== 5) ch = look('open');
   } else if (st.raiseLevel === 2 && alive(st).every((i) => i === p || i === o)) {
     if (sbLimp) ch = look('3bet'); // BB raised the SB's limp, the SB 3bet
-    else if (p < o) ch = (remaining(st, o) <= 0 && look('shove')) || look('3bet'); // heads-up after the 3bet: p is the opener
+    else if (rank(p) < rank(o)) ch = (remaining(st, o) <= 0 && look('shove')) || look('3bet'); // heads-up after the 3bet: p is the opener
   }
   return ch ? { title: ch.title, raiseLabel: ch.raiseLabel, blend: null, parts: [{ chart: ch, depth: stack, w: 1 }] } : null;
 }
@@ -298,7 +325,7 @@ function defChart(st) {
   const p = st.toAct, o = st.lastAggr, stack = chartStack(st), depth = chartDepth(stack);
   const set = siteCharts ? DEF_BY_DEPTH[depth]?.[POS[p]] : null;
   if (!set || !chartFits(stack) || st.raiseLevel !== 1 || st.limpers.length) return null;
-  if (remaining(st, o) <= 0 || !alive(st).every((i) => i === o || i >= p)) return null;
+  if (remaining(st, o) <= 0 || !alive(st).every((i) => i === o || rank(i) >= rank(p))) return null;
   const ch = set[POS[o]];
   return ch ? { title: ch.title, raiseLabel: ch.raiseLabel, blend: null, parts: [{ chart: ch, depth, w: 1 }] } : null;
 }
@@ -306,11 +333,11 @@ function defChart(st) {
 // EV, no limper; first in (push or fold), or facing a first-in all-in.
 export function pushFoldSpot(st) {
   const { cfg } = st;
-  if (st.street !== 0 || isHU(st) || cfg.stack > PUSH_FOLD_STACK || st.limpers.length || st.toAct < 0) return null;
+  if (st.street !== 0 || isHU(st) || st.folded.length > 6 || cfg.stack > PUSH_FOLD_STACK || st.limpers.length || st.toAct < 0) return null;
   if (Math.abs(rangeScale(cfg) - 1) > 0.005) return null;
   const p = st.toAct;
   if (st.raiseLevel === 0 && p <= 4) return exactChart(p, chartStack(st)) ? null : { kind: 'push', i: p, nash: pushFoldNash(cfg.stack) }; // the user's chart wins
-  if (st.raiseLevel === 1 && remaining(st, st.lastAggr) <= 0 && p > st.lastAggr) {
+  if (st.raiseLevel === 1 && remaining(st, st.lastAggr) <= 0 && rank(p) > rank(st.lastAggr)) {
     if (userSpotChart(st, true)) return null; // the user's chart facing this shove wins (at the nearest stack)
     return { kind: 'call', i: st.lastAggr, j: p, nash: pushFoldNash(cfg.stack) };
   }
@@ -359,7 +386,7 @@ export function codeFreqs(code) {
 // Share of all combos a seat opens (raise only), used to size the defence.
 function openWidth(p, stack) {
   if (p === 5) return 0.18; // BB isolating a limp
-  if (!OPEN_CHARTS[POS[p]]) return 0.4;
+  if (p < 6 && !OPEN_CHARTS[POS[p]]) return 0.4;
   let s = 0;
   for (const c of CLASSES) s += openFreqs(p, c, stack).raise * c.combos.length;
   return s / 1326;
@@ -416,7 +443,7 @@ function preflopClassFreqs(st, actions, range) {
       else call = pf.nash.call[pf.i][pf.j][c.id];
     } else if (bbc) {
       ({ raise, call, jam } = bbFreqs(bbc, c)); // the BB's chart(s)
-    } else if (rl === 0 && p <= 4 && !facingLimp) {
+    } else if (rl === 0 && p !== 5 && !facingLimp) {
       // First in: the user's chart (heads-up, the button opens most hands).
       // With the "limp" open size, the raising range limps.
       const f = hu && p === 4 ? { raise: within(pc, HU_OPEN, 0.03), limp: 0 } : openFreqs(p, c, chartStack(st));
@@ -662,12 +689,12 @@ function makeNode(st, ranges) {
 export const isCached = (st) => cache.has(stateKey(st));
 // A new solution changes nodes and the ranges below them: start over.
 onSolution(() => cache.clear());
-onUserCharts(clearSolutions);
+onUserCharts(() => { early.clear(); clearSolutions(); });
 
 // Each player's range at this point of the hand (weights per combo), from the
 // parent decision's strategy. Works on states waiting for a board too.
 export function rangesOf(st) {
-  if (st.history.length === 0) return POS.map(() => new Float32Array(1326).fill(1));
+  if (st.history.length === 0) return st.folded.map(() => new Float32Array(1326).fill(1));
   const last = st.history[st.history.length - 1];
   const parent = analyze(replay(st.history.slice(0, -1), st.cfg));
   const ranges = parent.ranges.map((r) => r.slice());
