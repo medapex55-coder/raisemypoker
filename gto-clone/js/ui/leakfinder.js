@@ -242,7 +242,7 @@ function spotDetail(s) {
 }
 
 function mix(m, n) {
-  return h('div.mix', ['raise', 'allin', 'call', 'fold'].filter((a) => m[a] / n > 0.005).map((a) =>
+  return h('div.freq-mix', ['raise', 'allin', 'call', 'fold'].filter((a) => m[a] / n > 0.005).map((a) =>
     h('span', { style: { flexBasis: (m[a] / n) * 100 + '%', background: `var(--act-${ACT_ROLE[a]})` }, title: `${ACT_TEXT[a]} ${pct(m[a] / n, 0)}` }, m[a] / n >= 0.15 ? `${ACT_TEXT[a]} ${pct(m[a] / n, 0)}` : '')));
 }
 

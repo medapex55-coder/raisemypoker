@@ -314,8 +314,8 @@ select.inline { background: var(--surface-2); color: var(--text); border: 1px so
 .neg { color: var(--danger); }
 .file-tag { display: inline-block; width: 18px; text-align: center; margin-right: 2px; border-radius: var(--r-sm); border: 1px solid var(--border); color: var(--text-muted); font-weight: 700; }
 .file-tag.on { border-color: var(--success); color: var(--success); }
-.mix { display: flex; min-width: 140px; height: 16px; border-radius: var(--r-sm); overflow: hidden; background: var(--bg); }
-.mix span { display: flex; align-items: center; justify-content: center; font-size: var(--fs-xs); font-weight: 700; color: var(--on-act); overflow: hidden; }
+.freq-mix { display: flex; min-width: 140px; height: 16px; border-radius: var(--r-sm); overflow: hidden; background: var(--bg); }
+.freq-mix span { display: flex; align-items: center; justify-content: center; font-size: var(--fs-xs); font-weight: 700; color: var(--on-act); overflow: hidden; }
 table.leaks tr.spot-row { cursor: pointer; }
 table.leaks tr.v-weak td { background: color-mix(in srgb, var(--danger) 16%, transparent); }
 table.leaks tr.v-weak td:first-child { box-shadow: inset 3px 0 0 var(--danger); }
@@ -386,7 +386,7 @@ table.v-players tr.v-detail-row > td { padding: var(--s3); background: color-mix
 .warn-note { color: var(--warning); }
 .status-pill { font-weight: 700; font-size: var(--fs-sm); padding: 2px 10px; border-radius: 999px; border: 1px solid currentColor; }
 .status-pill.muted { color: var(--text-muted); }
-.spot-detail .mix { min-width: 280px; height: 20px; }
+.spot-detail .freq-mix { min-width: 280px; height: 20px; }
 
 /* ---- winnings chart + run meter ---- */
 .wchart-wrap { margin: 0; display: flex; flex-direction: column; gap: var(--s2); }
