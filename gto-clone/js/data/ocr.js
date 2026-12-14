@@ -2,7 +2,7 @@
 // its legend "Raise / Fold / ..."), in the browser with Tesseract.js. The
 // image never leaves the computer; the engine and its English data (about
 // 5 MB) download once, on first use.
-import { colorBoxes } from './chart-image.js';
+import { colorBoxes, seatRings } from './chart-image.js';
 
 const SCRIPT = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
 let worker = null;
@@ -116,6 +116,29 @@ async function read(img, rect) {
     const inBox = wordsOf(r.data, kk, b.x0 + ins - 8, b.y0 + ins - 8).map((wd) => ({ ...wd, rgb: b.rgb, line: r.data.text }));
     if (inBox.length) { words.push(...inBox); text += '\n' + r.data.text; }
   }
-  await w.setParameters({ tessedit_pageseg_mode: '3' });
+  // 3. A table with seats ringed in color (hero green, villain blue): the
+  // seat's name written inside the ring, read on its own (one line, light
+  // on dark turned dark on white, enlarged). Word: { text, ring: role }.
+  await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: 'LJHCOBTNSU' });
+  for (const ring of seatRings(img, rect).slice(0, 4)) {
+    const R = (ring.x1 - ring.x0) / 2, cx = (ring.x0 + ring.x1) / 2, cy = (ring.y0 + ring.y1) / 2;
+    const s = 0.62 * R, kk = Math.max(3, 120 / s);
+    const rc = document.createElement('canvas');
+    rc.width = Math.round(2 * s * kk + 40); rc.height = Math.round(2 * s * kk + 40);
+    const rx = rc.getContext('2d');
+    rx.imageSmoothingQuality = 'high';
+    rx.drawImage(src, cx - s, cy - s, 2 * s, 2 * s, 20, 20, 2 * s * kk, 2 * s * kk);
+    const rp = rx.getImageData(0, 0, rc.width, rc.height), q = rp.data;
+    for (let i = 0; i < q.length; i += 4) {
+      const inside = (i / 4) % rc.width >= 20 && (i / 4) % rc.width < rc.width - 20 && (i / 4 / rc.width) >= 20 && (i / 4 / rc.width) < rc.height - 20;
+      const v = inside ? Math.max(q[i], q[i + 1], q[i + 2]) : 0; // light text, any color
+      q[i] = q[i + 1] = q[i + 2] = 255 - Math.min(255, Math.max(0, (v - 70) * 2));
+    }
+    rx.putImageData(rp, 0, 0);
+    const r = await w.recognize(rc, {}, { text: true });
+    const label = (r.data.text || '').replace(/\s+/g, '');
+    if (label) words.push({ text: label, ring: ring.role, x0: ring.x0, y0: ring.y0, x1: ring.x1, y1: ring.y1 });
+  }
+  await w.setParameters({ tessedit_pageseg_mode: '3', tessedit_char_whitelist: '' });
   return { text, words };
 }

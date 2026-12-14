@@ -12,7 +12,7 @@ import { h, mount, modal, toast } from './dom.js';
 import { CLASSES } from '../engine/cards.js';
 import {
   parseChartText, addUserCharts, getUserCharts, removeUserChart, clearUserCharts, chartLabel, TEMPLATE, exportJson, OPEN_SEATS, BB_VS, guessSpot, spotFromText, validate, onUserCharts,
-  ALL_SEATS, vsSeats, lineVillains, spotOf, codeFamily, spotReady, spotTitle, slotKey, shoveRow,
+  ALL_SEATS, vsSeats, lineVillains, spotOf, codeFamily, spotReady, spotTitle, slotKey, shoveRow, seatLabel, spotFromTable,
 } from '../data/user-charts.js';
 import {
   detectGrid, sampleCells, clusterColors, guessCode, gridFrom, imageDataOf, OPEN_ACTIONS, BB_ACTIONS, CELL_CODES, legendEntries, legendType, legendCodes,
@@ -163,7 +163,18 @@ function guess(st) {
 
 // What the text says (title: spot and stack; legend: each color's action).
 function applyText(st, data, text, words) {
-  const found = spotFromText(text);
+  let found = spotFromText(text);
+  // A table drawn with the seats ringed (hero green, villain blue): the
+  // rings say who is who; the title (or the action under the table) the
+  // villain when its ring's name couldn't be read.
+  const hero = seatLabel(words.find((w) => w.ring === 'hero')?.text);
+  if (hero) {
+    const villain = seatLabel(words.find((w) => w.ring === 'villain')?.text)
+      || (found.type === 'vs' && found.seat === hero && found.vs) || (found.type === 'bb' && hero === 'BB' && ALL_SEATS.includes(found.seat) && found.seat)
+      || (words.some((w) => w.ring === 'villain') && found.acts?.find((a) => a.seat !== hero)?.seat) || null;
+    const table = spotFromTable(hero, villain, found.acts);
+    if (table) found = { ...found, ...table };
+  }
   st.legend = legendEntries(data, words);
   if (!found.type) found.type = legendType(st.legend);
   // A stack the app doesn't have (22bb): the nearest one.

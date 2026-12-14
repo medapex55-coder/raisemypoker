@@ -271,14 +271,28 @@ const stacksIn = (l) => [...l.matchAll(STACK_RE)].map((m) => +m[1].replace(',', 
 // "BB" left once every "20bb" is gone: the seat, not the unit.
 const noStacks = (l) => l.replace(STACK_RE, ' ');
 
+// The actions written under a table: "CO raise 2.0", "SB limp 1 BB raise 3
+// SB 3bet 9", "BTN all-in 20". A line that starts with a seat, an action and
+// its size, without "vs" or a stack: [{ seat, act: 'raise' | 'allin' | 'limp' | 'call' }].
+const ACT_RE = /\b(LJ|HJ|CO|BTN|BU|SB|BB|UTG|MP)\s+(RAISES?|OPENS?|BETS?|ALL\s*-?\s*IN|SHOVES?|JAM|LIMPS?|CALLS?|[34]\s*-?\s*BETS?)(?![A-Z])/g;
+const isActionLine = (l) => !/\bVS\b/.test(l) && !stacksIn(l).length && new RegExp('^\\s*' + ACT_RE.source + '\\s*\\d').test(l);
+const actionsIn = (l) => [...l.matchAll(ACT_RE)].map((m) => ({
+  seat: m[1] === 'BB' ? 'BB' : seatIn(m[1]),
+  act: /^(ALL|SHOVE|JAM)/.test(m[2]) ? 'allin' : /^LIMP/.test(m[2]) ? 'limp' : /^CALL/.test(m[2]) ? 'call' : 'raise',
+}));
+
 export function spotFromText(raw) {
-  const lines = String(raw).split(/\r?\n/).map(cleanLine).filter((l) => l.trim());
+  const every = String(raw).split(/\r?\n/).map(cleanLine).filter((l) => l.trim());
+  const acts = every.filter(isActionLine).flatMap(actionsIn);
+  const lines = every.filter((l) => !isActionLine(l));
   // The title: the first line naming a position (or the BB facing something);
-  // spot and stack come from it. Without one, from the whole text.
+  // spot and stack come from it. Without one, from the whole text. The
+  // stack: a line that says it ("20bb deep", "effective 20bb") first.
   const isTitle = (l) => seatIn(noStacks(l)) || /\bBB\b.*\b(VS|LIMP)/.test(noStacks(l));
   const title = lines.find((l) => isTitle(l) && stacksIn(l).length) || lines.find(isTitle);
   const all = lines.join(' ');
-  const stack = Math.round((title && stacksIn(title)[0]) || stacksIn(all)[0] || 0) || null;
+  const deep = lines.find((l) => /\b(DEEP|EFF(ECTI[VF]E?)?|STACKS?)\b/.test(l) && stacksIn(l).length);
+  const stack = Math.round((deep && stacksIn(deep)[0]) || (title && stacksIn(title)[0]) || stacksIn(all)[0] || 0) || null;
   const t = noStacks(title || all);
   let type = null, seat = null;
   const vs = t.match(/\bVS\.?\b|\bV\.S\.?\b|\bVERSUS\b|\bFACING\b|\bFACE\s*(A|À)\b|\bCONTRE\b|\bDEF(ENSE|ENCE)?\b/);
@@ -303,12 +317,36 @@ export function spotFromText(raw) {
     // "LJ vs BTN" (no word for the action): the LJ faces the BTN's 3bet.
     // "SB vs relance BB": the BB raised the SB's limp.
     if (line === 'open' && !/\b(OPEN|RFI|RAISE|RELANCE)\b/.test(t) && H >= 0 && V >= 0 && H < V) line = '3bet';
-    return { ...spotOf(line, hero, villain), stack };
+    // The title doesn't say it, the action under the table does: an all-in.
+    if (line !== 'shove' && !three && acts.filter((a) => a.seat === villain).pop()?.act === 'allin') line = 'shove';
+    return { ...spotOf(line, hero, villain), stack, acts };
   } else {
     seat = seatIn(t);
     if (seat || /\b(OPEN|RFI|OUVERTURE|FIRST\s*IN|SHOVE|PUSH)\b/.test(t)) type = 'open';
   }
-  return { type, seat, stack };
+  return { type, seat, stack, acts };
+}
+
+// A seat's name read inside its ring ("CO", "BU"): the seat, or null.
+export function seatLabel(text) {
+  const s = String(text || '').toUpperCase().replace(/[^A-Z]/g, '');
+  if (ALL_SEATS.includes(s)) return s;
+  return { BU: 'BTN', BT: 'BTN', TN: 'BTN', BTNN: 'BTN', UTG: 'LJ', MP: 'HJ' }[s] || null;
+}
+
+// The spot from a table's ringed seats (hero: green, villain: blue) and the
+// actions written under it. No villain: hero is first in. Facing a raise
+// after its own (or after its open, villain behind it): a 3bet; facing an
+// all-in: a shove; else an open. null when it doesn't make a spot.
+export function spotFromTable(hero, villain, acts = []) {
+  if (!ALL_SEATS.includes(hero)) return null;
+  if (!ALL_SEATS.includes(villain) || villain === hero) return hero === 'BB' ? null : { type: 'open', seat: hero, vs: null, line: null };
+  const H = ALL_SEATS.indexOf(hero), V = ALL_SEATS.indexOf(villain);
+  const va = acts.filter((a) => a.seat === villain).pop();
+  const heroRaised = acts.some((a) => a.seat === hero && a.act === 'raise');
+  const line = va?.act === 'allin' ? 'shove' : V > H || heroRaised ? '3bet' : 'open';
+  const spot = spotOf(line, hero, villain);
+  return validate({ ...spot, stack: STACKS[0], grid: Array(13).fill('F'.repeat(13)) }).ok ? { vs: null, line: null, ...spot } : null;
 }
 
 // Best guess of the spot from a file name ("BB vs CO 25bb.png", "open_BTN_30bb.jpg",

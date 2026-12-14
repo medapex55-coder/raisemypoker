@@ -218,6 +218,9 @@ export function legendEntries(img, words) {
     if (w.line && SEAT_IN_LINE.test(w.line.toUpperCase())) return;
     let action = ACTION_WORDS.find(([, re]) => re.test(w.key))?.[0];
     if (!action && w.key === 'ALL' && norm[i + 1]?.key === 'IN') action = 'allin';
+    // "All-in" whose "All" ran into its swatch and was lost: "-in" is left.
+    const cut = !action && /^-[I1L]N$/.test(w.key);
+    if (cut) action = 'allin';
     if (!action) return;
     // "3bet light": the 3bet word belongs to the light entry.
     if (action === 'raise' && /^(LIGHT|BLUFF)/.test(norm[i + 1]?.key || '') && Math.abs(norm[i + 1].y0 - w.y0) < (w.y1 - w.y0)) return;
@@ -233,7 +236,7 @@ export function legendEntries(img, words) {
     if (/^(LIGHT|BLUFF|IN)$/.test(w.key) && /^(3-?BET|ALL)$/.test(norm[i - 1]?.key || '') && joins(norm[i - 1], w)) first = i - 1;
     let last = i;
     if (/^(3-?BET|ALL)$/.test(w.key) && /^(LIGHT|BLUFF|IN)$/.test(norm[i + 1]?.key || '') && joins(w, norm[i + 1])) last = i + 1;
-    const phrase = { x0: norm[first].x0, x1: norm[last].x1, y0: Math.min(w.y0, norm[first].y0), y1: Math.max(w.y1, norm[first].y1) };
+    const phrase = { x0: norm[first].x0 - (cut ? 1.8 * hgt : 0), x1: norm[last].x1, y0: Math.min(w.y0, norm[first].y0), y1: Math.max(w.y1, norm[first].y1) };
     const inBox = boxFill(img, bg, phrase);
     const swatch = inBox ? null : nearRun(img, bg, phrase, -1) || nearRun(img, bg, phrase, 1);
     const colors = [inBox || swatch].filter(Boolean);
@@ -336,4 +339,58 @@ export function imageDataOf(img, max = 1400) {
   const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(img, 0, 0, c.width, c.height);
   return ctx.getImageData(0, 0, c.width, c.height);
+}
+
+// ---------- the table (a GTO viewer's screenshot) ----------
+// The seats circled in color around a table drawing: hero's seat ringed in
+// green, the villain's in blue. [{ role: 'hero' | 'villain', x0, y0, x1, y1 }]
+// in pixels, the grid left out. A ring: a roughly square shape of bright,
+// saturated green (or blue) pixels, hollow, that goes all the way round.
+export function seatRings(img, rect) {
+  const { width: W, height: H, data: d } = img;
+  const cls = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (rect && x > rect.x0 - 4 && x < rect.x1 + 4 && y > rect.y0 - 4 && y < rect.y1 + 4) continue;
+      const i = (y * W + x) * 4, r = d[i], g = d[i + 1], b = d[i + 2];
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+      if (mx < 140 || (mx - mn) / mx < 0.45) continue;
+      let hue = mx === r ? ((g - b) / (mx - mn)) * 60 : mx === g ? ((b - r) / (mx - mn)) * 60 + 120 : ((r - g) / (mx - mn)) * 60 + 240;
+      if (hue < 0) hue += 360;
+      if (hue >= 80 && hue <= 160) cls[y * W + x] = 1;
+      else if (hue >= 185 && hue <= 230) cls[y * W + x] = 2;
+    }
+  }
+  const seen = new Uint8Array(W * H), out = [];
+  for (let p = 0; p < W * H; p++) {
+    if (!cls[p] || seen[p]) continue;
+    const c = cls[p], stack = [p];
+    let n = 0, x0 = W, y0 = H, x1 = 0, y1 = 0;
+    seen[p] = 1;
+    while (stack.length) {
+      const q = stack.pop(), x = q % W, y = (q / W) | 0;
+      n++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx, yy = y + dy, qq = yy * W + xx;
+          if (xx >= 0 && yy >= 0 && xx < W && yy < H && !seen[qq] && cls[qq] === c) { seen[qq] = 1; stack.push(qq); }
+        }
+      }
+    }
+    const w = x1 - x0 + 1, h = y1 - y0 + 1;
+    if (n < 40 || w < 16 || h < 16 || w > 200 || h > 200 || w / h < 0.8 || w / h > 1.25 || n / (w * h) > 0.4) continue;
+    // All the way round: on most rays from the center, a ring pixel near the edge.
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, R = (w + h) / 4;
+    let round = 0;
+    for (let k = 0; k < 24; k++) {
+      const a = (k / 24) * 2 * Math.PI;
+      for (let rr = 0.6 * R; rr <= 1.05 * R; rr += 0.5) {
+        const x = Math.round(cx + rr * Math.cos(a)), y = Math.round(cy + rr * Math.sin(a));
+        if (x >= 0 && y >= 0 && x < W && y < H && cls[y * W + x] === c) { round++; break; }
+      }
+    }
+    if (round >= 20) out.push({ role: c === 1 ? 'hero' : 'villain', x0, y0, x1, y1 });
+  }
+  return out;
 }

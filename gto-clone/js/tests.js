@@ -15,9 +15,9 @@ import { actionKey as lockKey } from './engine/game.js';
 import { addSolution } from './engine/solutions.js';
 import { analyze, comboFreqs, overallFreqs, rangeCombos, setOpenStyle, rangeScale, bbChart, rangesOf, pushFoldSpot, liveLine, openFreqs, chartDepthFor, chartStack } from './engine/strategy.js';
 import { pushFoldNash, comboShare } from './engine/pushfold.js';
-import { parseChartText, addUserCharts, getUserCharts, clearUserCharts, TEMPLATE, guessSpot, spotFromText, userChartsReady, vsSeats, lineVillains, spotTitle } from './data/user-charts.js';
+import { parseChartText, addUserCharts, getUserCharts, clearUserCharts, TEMPLATE, guessSpot, spotFromText, userChartsReady, vsSeats, lineVillains, spotTitle, seatLabel, spotFromTable } from './data/user-charts.js';
 import { idbGet } from './data/idb.js';
-import { detectGrid, sampleCells, clusterColors, gridFrom, imageDataOf, legendEntries, legendType, legendCodes, colorBoxes } from './data/chart-image.js';
+import { detectGrid, sampleCells, clusterColors, gridFrom, imageDataOf, legendEntries, legendType, legendCodes, colorBoxes, seatRings } from './data/chart-image.js';
 import { icmEquities, bubbleFactor, requiredEquity } from './engine/icm.js';
 import { gradeDecision } from './ui/practice.js';
 import { prizeLadder, splitPots, createTournament, fieldAt, heroBubbleFactor, tournamentReport, nextHand, settleHand } from './data/tournament.js';
@@ -589,6 +589,40 @@ await test('U24-N','no chart at the stack: the chart imported for the same spot 
     clearUserCharts();
     assert(!bbChart(bbVsShove(18)) && pushFoldSpot(bbVsShove(13)), 'no import: model and push/fold again');
   } finally { clearUserCharts(); addUserCharts(saved); }
+});
+await test('U24-R', 'a GTO viewer\'s table: hero ringed green, villain blue, the action under the table and "20bb deep" make the spot', () => {
+  // The rings, drawn on a dark table, next to a filled green square (a legend swatch: not a ring).
+  const c = document.createElement('canvas'); c.width = 400; c.height = 200;
+  const g = c.getContext('2d');
+  g.fillStyle = '#0d3b47'; g.fillRect(0, 0, 400, 200);
+  g.lineWidth = 3;
+  g.strokeStyle = 'rgb(73,164,76)'; g.beginPath(); g.arc(60, 60, 22, 0, 2 * Math.PI); g.stroke();
+  g.strokeStyle = 'rgb(73,171,216)'; g.beginPath(); g.arc(200, 60, 22, 0, 2 * Math.PI); g.stroke();
+  g.fillStyle = 'rgb(73,164,76)'; g.fillRect(300, 40, 40, 40);
+  const rings = seatRings(g.getImageData(0, 0, 400, 200), null);
+  assert(rings.length === 2 && rings.find((r) => r.role === 'hero')?.x0 < 60 && rings.find((r) => r.role === 'villain')?.x0 > 150, `rings: ${JSON.stringify(rings)}`);
+  assert(seatLabel('CO') === 'CO' && seatLabel('BU') === 'BTN' && seatLabel('x') === null, 'seat names in a ring');
+  // The screenshot's text: the action under the table, the stack on the right.
+  const f = spotFromText('CO raise2.0~\nRange Info\n20bb deep\nEdit Range\nFold 17.6%\nCall 60.3%');
+  assert(f.stack === 20 && f.type !== 'open' && f.acts.length === 1 && f.acts[0].seat === 'CO' && f.acts[0].act === 'raise', `text: ${JSON.stringify(f)}`);
+  const v = spotFromText('CO raise 2.0\nBB vs CO\n20bb deep');
+  assert(v.type === 'bb' && v.seat === 'CO' && v.stack === 20, `title + action: ${JSON.stringify(v)}`);
+  assert(spotFromText('BTN all-in 20\nBB vs BTN\n20bb deep').line === 'shove', 'the action under the table says all-in');
+  const cases = [
+    ['BB', 'CO', [{ seat: 'CO', act: 'raise' }], 'bb CO'],
+    ['CO', 'LJ', [{ seat: 'LJ', act: 'raise' }], 'vs CO LJ open'],
+    ['BB', 'BTN', [{ seat: 'BTN', act: 'allin' }], 'vs BB BTN shove'],
+    ['CO', 'BTN', [{ seat: 'CO', act: 'raise' }, { seat: 'BTN', act: 'raise' }], 'vs CO BTN 3bet'],
+    ['LJ', 'BTN', [{ seat: 'LJ', act: 'raise' }, { seat: 'BTN', act: 'allin' }], 'vs LJ BTN shove'],
+    ['BB', 'SB', [{ seat: 'SB', act: 'limp' }, { seat: 'BB', act: 'raise' }, { seat: 'SB', act: 'raise' }], 'vs BB SB 3bet'],
+    ['BTN', null, [], 'open BTN'],
+  ];
+  for (const [hero, villain, acts, want] of cases) {
+    const s = spotFromTable(hero, villain, acts);
+    const got = s && [s.type, s.seat, s.vs, s.line].filter(Boolean).join(' ');
+    assert(got === want, `${hero} vs ${villain}: ${got}, attendu ${want}`);
+  }
+  assert(spotFromTable(null, 'CO') === null && spotFromTable('BB', null) === null, 'no hero, or the BB first in: no spot');
 });
 await test('U24-K', 'Leakfinder grades with the charts of the moment: a chart added or removed in Study changes the verdict at once', () => {
   const saved = getUserCharts();
