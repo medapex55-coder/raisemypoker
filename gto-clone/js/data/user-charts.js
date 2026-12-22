@@ -295,7 +295,7 @@ export function spotFromText(raw) {
   const stack = Math.round((deep && stacksIn(deep)[0]) || (title && stacksIn(title)[0]) || stacksIn(all)[0] || 0) || null;
   const t = noStacks(title || all);
   let type = null, seat = null;
-  const vs = t.match(/\bVS\.?\b|\bV\.S\.?\b|\bVERSUS\b|\bFACING\b|\bFACE\s*(A|À)\b|\bCONTRE\b|\bDEF(ENSE|ENCE)?\b/);
+  const vs = t.match(/\bVS\.?\b|\bV\.S\.?\b|\bV\b|\bVERSUS\b|\bFACING\b|\bFACE\s*(A|À)\b|\bCONTRE\b|\bDEF(ENSE|ENCE)?\b/);
   if (/\bBB\b/.test(t) && /\bLIMP/.test(t)) {
     type = 'bb';
     if (/LIMP\s*-?\s*(3\s*-?\s*BET|RE\s*-?\s*RAISE|RERAISE|RELANCE|RAISE)/.test(t)) seat = 'vsLimp3bet';
@@ -325,6 +325,17 @@ export function spotFromText(raw) {
     if (seat || /\b(OPEN|RFI|OUVERTURE|FIRST\s*IN|SHOVE|PUSH)\b/.test(t)) type = 'open';
   }
   return { type, seat, stack, acts };
+}
+
+// "SB 3b-shove v CO" on a chart that only calls or folds: the chart of the
+// player facing that shove, not the shover's. null for any other title.
+export function callerOfShove(title, actions) {
+  if (!actions.includes('call') || actions.includes('allin') || actions.includes('raise')) return null;
+  const m = cleanLine(String(title)).match(/^(.*?)\b3\s*-?\s*B(?:ET)?\s*-?\s*(?:SHOVE|JAM|PUSH|TAPIS|ALL\s*-?\s*IN)\b(.*)$/);
+  const vs = m && seatIn(m[1]);
+  if (!vs) return null;
+  const seat = seatIn(m[2]) || (/\bBB\b/.test(m[2]) ? 'BB' : null);
+  return { type: 'vs', line: 'shove', seat: seat === vs ? null : seat, vs };
 }
 
 // A seat's name read inside its ring ("CO", "BU"): the seat, or null.

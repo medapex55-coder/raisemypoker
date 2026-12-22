@@ -98,7 +98,7 @@ export function clusterColors(cells) {
     if (near) { near.sum = near.sum.map((v, k) => v + p[k]); near.count++; near.rgb = near.sum.map((v) => v / near.count); }
     else cl.push({ rgb: p.slice(), sum: p.slice(), count: 1 });
   }
-  const min = Math.max(2, all.length * 0.006);
+  const min = Math.max(2, all.length * 0.005); // one whole cell counts
   const big = cl.filter((c) => c.count >= min);
   cl = (big.length ? big : cl).map((c) => ({ rgb: c.rgb.map(Math.round), count: 0 }));
   const idx = (p) => cl.reduce((b, c, i) => (dist(c.rgb, p) < dist(cl[b].rgb, p) ? i : b), 0);
@@ -122,7 +122,8 @@ export function guessCode(rgb, type) {
   }
   if (hue < 0) hue += 360;
   if (s < 0.18 || l > 0.9 || l < 0.1) return type === 'bb' && l > 0.9 ? 'n' : 'F';
-  if (hue >= 330 || hue < 45) return l < 0.33 ? 'A' : 'R';
+  if (hue >= 330 || hue < 25) return 'A'; // red is all-in, orange is the raise
+  if (hue < 45) return 'R';
   if (hue < 75) return type === 'open' ? 'L' : 'R';
   if (hue < 170) return type === 'open' ? 'M' : 'C';
   if (hue < 260) return 'F';
@@ -237,9 +238,15 @@ export function legendEntries(img, words) {
     let last = i;
     if (/^(3-?BET|ALL)$/.test(w.key) && /^(LIGHT|BLUFF|IN)$/.test(norm[i + 1]?.key || '') && joins(w, norm[i + 1])) last = i + 1;
     const phrase = { x0: norm[first].x0 - (cut ? 1.8 * hgt : 0), x1: norm[last].x1, y0: Math.min(w.y0, norm[first].y0), y1: Math.max(w.y1, norm[first].y1) };
-    const inBox = boxFill(img, bg, phrase);
-    const swatch = inBox ? null : nearRun(img, bg, phrase, -1) || nearRun(img, bg, phrase, 1);
-    const colors = [inBox || swatch].filter(Boolean);
+    // The legend's panel may not be the image's background (black bars around
+    // the viewer): look again against the color around the word itself.
+    const near = [];
+    for (let y = phrase.y0 - 2 * hgt; y <= phrase.y1 + 2 * hgt; y += 2) {
+      for (let x = phrase.x0 - 3 * hgt; x <= phrase.x1 + 3 * hgt; x += 2) {
+        if (x >= 0 && y >= 0 && x < img.width && y < img.height) near.push(pixel(img, x, y));
+      }
+    }
+    const colors = [bg, dominant(near)].map((under) => boxFill(img, under, phrase) || nearRun(img, under, phrase, -1) || nearRun(img, under, phrase, 1)).filter(Boolean);
     if (colors.length) out.push({ action, word: w.text, colors });
   });
   return out;

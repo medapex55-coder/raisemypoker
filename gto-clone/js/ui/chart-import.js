@@ -11,7 +11,7 @@
 import { h, mount, modal, toast } from './dom.js';
 import { CLASSES } from '../engine/cards.js';
 import {
-  parseChartText, addUserCharts, getUserCharts, removeUserChart, clearUserCharts, chartLabel, TEMPLATE, exportJson, OPEN_SEATS, BB_VS, guessSpot, spotFromText, validate, onUserCharts,
+  parseChartText, addUserCharts, getUserCharts, removeUserChart, clearUserCharts, chartLabel, TEMPLATE, exportJson, OPEN_SEATS, BB_VS, guessSpot, spotFromText, validate, onUserCharts, callerOfShove,
   ALL_SEATS, vsSeats, lineVillains, spotOf, codeFamily, spotReady, spotTitle, slotKey, shoveRow, seatLabel, spotFromTable,
 } from '../data/user-charts.js';
 import {
@@ -176,6 +176,8 @@ function applyText(st, data, text, words) {
     if (table) found = { ...found, ...table };
   }
   st.legend = legendEntries(data, words);
+  const facing = callerOfShove(text, st.legend.map((e) => e.action));
+  if (facing) found = { ...found, ...facing };
   if (!found.type) found.type = legendType(st.legend);
   // A stack the app doesn't have (22bb): the nearest one.
   if (found.stack && !STACKS.includes(found.stack)) found.near = STACKS.reduce((b, s) => (Math.abs(s - found.stack) < Math.abs(b - found.stack) ? s : b));
