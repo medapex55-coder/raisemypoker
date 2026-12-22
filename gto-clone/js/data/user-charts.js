@@ -335,6 +335,8 @@ export function callerOfShove(title, actions) {
   const vs = m && seatIn(m[1]);
   if (!vs) return null;
   const seat = seatIn(m[2]) || (/\bBB\b/.test(m[2]) ? 'BB' : null);
+  // The SB can only 3bet-shove the BB after limping: the BB vs limp-shove.
+  if (vs === 'SB' && seat === 'BB') return { type: 'bb', seat: 'vsLimpShove', vs: null, line: null };
   return { type: 'vs', line: 'shove', seat: seat === vs ? null : seat, vs };
 }
 
